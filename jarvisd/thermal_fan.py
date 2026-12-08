@@ -41,8 +41,11 @@ TEMP_SILENT_MAX_C = 48.5     # Auto kipten sessiz kipe geri dönüş için soğu
 TEMP_AUTO_RELEASE_C = 52.0   # Bu sıcaklığa ulaşıldığında anında donanımsal otomatik SMC eğrisine geçilir
 TEMP_PRECOOL_C = 72.0        # Ağır render'da throttling'i önlemek için ön-soğutma eşiği
 TEMP_HOT_BOOST_C = 82.0      # Render olmasa bile yüksek çekirdek sıcaklığında donanım ömrü için ön-soğutma
+TEMP_BOOST_EXIT_C = 65.0     # Boost kipinden auto'ya geri inmeden önce beklenen soğuma histerezisi
 SSD_AUTO_RELEASE_C = 55.0    # NVMe NAND ömrü için SSD bu sıcaklığa çıkarsa otomatik fana geç
 SSD_BOOST_C = 65.0           # NVMe NAND koruma eşiği: ön-soğutma başlat
+SSD_BOOST_EXIT_C = 58.0      # SSD boost kipinden çıkış histerezisi
+BOOST_HOLD_S = 45.0          # Boost kipinde minimum kalma süresi (71-74°C arası salınımı keser)
 COOL_DOWN_HOLD_S = 60.0      # Auto/boost kipten tekrar silent kipe inmeden önce en az bekleme süresi (10sn'lik gidip gelmeyi önler)
 
 
@@ -244,12 +247,22 @@ class ThermalFanController:
         ssd_c = t.get("ssd_c")
         now = time.time()
 
-        # 1. Donanım ömrü & güvenlik önceliği: yüksek sıcaklık veya NVMe ısınmasında anında soğutma
+        # 1. Donanım ömrü & güvenlik önceliği: yüksek sıcaklık veya NVMe ısınmasında anında soğutma + histerezis
+        boost_hold = (
+            self.applied_state == "boost"
+            and self.user_mode != "auto"
+            and (
+                (now - self.last_adjust) < BOOST_HOLD_S
+                or (peak is not None and peak > TEMP_BOOST_EXIT_C)
+                or (ssd_c is not None and ssd_c > SSD_BOOST_EXIT_C)
+            )
+        )
         if (
             self.user_mode == "boost"
             or (rendering and peak is not None and peak >= TEMP_PRECOOL_C)
             or (peak is not None and peak >= TEMP_HOT_BOOST_C)
             or (ssd_c is not None and ssd_c >= SSD_BOOST_C)
+            or boost_hold
         ):
             desired = "boost"
         elif (

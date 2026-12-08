@@ -4,6 +4,11 @@ import os
 import plistlib
 import shutil
 import subprocess
+import tempfile
+import time
+
+
+DEFAULT_WEAR_STATE = os.path.expanduser("~/.jarvis/state/nvme_wear_history.json")
 
 
 def inspect_disk(runner=None):
@@ -31,11 +36,99 @@ def inspect_disk(runner=None):
             "warning": warning}
 
 
-def nvme_wear_stats(runner=None):
-    """smartctl kuruluysa NVMe SSD aşınma (Percentage Used, TBW, çalışma saati) bilgisini okur."""
+def _u128(d, prefix):
+    lo = d.get(f"{prefix}_0")
+    hi = d.get(f"{prefix}_1") or 0
+    if lo is None:
+        return None
+    return (int(hi) << 64) + int(lo)
+
+
+def record_tbw_sample(tbw, state_path=None, now=None):
+    """TBW değerini geçmişe kaydeder (en az 6 saat arayla) ve günlük yazma hızını (GB/gün) hesaplar."""
+    if tbw is None:
+        return {"daily_write_gb": None, "samples": 0}
+    path = state_path or DEFAULT_WEAR_STATE
+    ts = float(time.time() if now is None else now)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            history = json.load(fh)
+        if not isinstance(history, list):
+            history = []
+    except (OSError, ValueError):
+        history = []
+
+    if not history or (ts - float(history[-1].get("ts", 0))) >= 6 * 3600:
+        history.append({"ts": round(ts), "tbw": float(tbw)})
+        history = history[-90:]
+        parent = os.path.dirname(path) or "."
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".mek_wear_", suffix=".tmp", dir=parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(history, fh)
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    daily_gb = None
+    if len(history) >= 2:
+        # En az ~6 saatlik fark olan en eski uygun noktayı baz al (tercihen son 7 gün)
+        week_ago = ts - 7 * 86400
+        ref = next((h for h in history if h.get("ts", 0) >= week_ago and (ts - h.get("ts", 0)) >= 6 * 3600), None)
+        if ref is None and (ts - history[0].get("ts", 0)) >= 6 * 3600:
+            ref = history[0]
+        if ref is not None:
+            days = (ts - float(ref["ts"])) / 86400.0
+            delta_tb = float(tbw) - float(ref["tbw"])
+            if days > 0 and delta_tb >= 0:
+                daily_gb = round((delta_tb * 1000.0) / days, 1)
+    return {"daily_write_gb": daily_gb, "samples": len(history)}
+
+
+def nvme_wear_stats(runner=None, state_path=None):
+    """Önce yerleşik `diskutil info -plist /System/Volumes/Data` (sudo/smartctl gerektirmez),
+    yoksa `smartctl` üzerinden NVMe SSD aşınma, TBW, çalışma saati ve günlük yazma hızını okur."""
+    runner = runner or subprocess.run
+    # 1. Yerleşik Apple NVMe SMART sözlüğü
+    try:
+        r = runner(["diskutil", "info", "-plist", "/System/Volumes/Data"], capture_output=True, timeout=15)
+        if r.returncode == 0 and r.stdout:
+            info = plistlib.loads(r.stdout)
+            smart = info.get("SMARTDeviceSpecificKeysMayVaryNotGuaranteed")
+            if isinstance(smart, dict) and smart:
+                units_written = _u128(smart, "DATA_UNITS_WRITTEN")
+                units_read = _u128(smart, "DATA_UNITS_READ")
+                tbw = round((units_written * 512000) / (1000 ** 4), 2) if units_written is not None else None
+                tbr = round((units_read * 512000) / (1000 ** 4), 2) if units_read is not None else None
+                raw_temp = smart.get("TEMPERATURE")
+                temp_c = None
+                if raw_temp is not None:
+                    val = float(raw_temp)
+                    temp_c = round(val - 273.15, 1) if val > 200 else round(val, 1)
+                wear_hist = record_tbw_sample(tbw, state_path=state_path)
+                return {
+                    "source": "diskutil",
+                    "percentage_used": smart.get("PERCENTAGE_USED"),
+                    "available_spare": smart.get("AVAILABLE_SPARE"),
+                    "tbw": tbw,
+                    "tbr": tbr,
+                    "power_on_hours": _u128(smart, "POWER_ON_HOURS"),
+                    "power_cycles": _u128(smart, "POWER_CYCLES"),
+                    "unsafe_shutdowns": _u128(smart, "UNSAFE_SHUTDOWNS"),
+                    "media_errors": _u128(smart, "MEDIA_ERRORS"),
+                    "temperature_c": temp_c,
+                    "daily_write_gb": wear_hist.get("daily_write_gb"),
+                }
+    except Exception:
+        pass
+
+    # 2. Harici smartctl yedeği
     if not shutil.which("smartctl"):
         return None
-    runner = runner or subprocess.run
     try:
         r = runner(["smartctl", "-j", "-a", "disk0"], capture_output=True, text=True, timeout=15)
         if not r.stdout:
@@ -46,12 +139,15 @@ def nvme_wear_stats(runner=None):
             return None
         units_written = nvme.get("data_units_written")
         tbw = round((units_written * 512000) / (1000 ** 4), 2) if units_written is not None else None
+        wear_hist = record_tbw_sample(tbw, state_path=state_path)
         return {
+            "source": "smartctl",
             "percentage_used": nvme.get("percentage_used"),
             "available_spare": nvme.get("available_spare"),
             "tbw": tbw,
             "power_on_hours": nvme.get("power_on_hours"),
             "temperature_c": nvme.get("temperature"),
+            "daily_write_gb": wear_hist.get("daily_write_gb"),
         }
     except Exception:
         return None

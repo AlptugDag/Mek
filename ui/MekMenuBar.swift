@@ -113,6 +113,12 @@ public final class MekScriptCommand: NSScriptCommand {
             return MekSocketBridge.execute("analiz")
         } else if cmd == "fansessiz" {
             return MekSocketBridge.execute("fan sessiz")
+        } else if cmd == "beyin" {
+            return MekSocketBridge.execute("beyin")
+        } else if cmd == "depolama" {
+            return MekSocketBridge.execute("depolama")
+        } else if cmd == "alptuguide" {
+            return MekSocketBridge.execute(direct.isEmpty ? "alptuguide" : "alptuguide " + direct)
         }
         return MekSocketBridge.execute(direct.isEmpty ? cmd : "\(cmd) \(direct)")
     }
@@ -193,7 +199,7 @@ public struct MekAskIntent: AppIntent {
     public init() {}
 
     public func perform() async throws -> some IntentResult & ProvidesDialog {
-        let result = MekSocketBridge.execute("sor " + soru)
+        let result = MekSocketBridge.execute("sor [siri] " + soru)
         return .result(dialog: IntentDialog(stringLiteral: result))
     }
 }
@@ -214,7 +220,38 @@ public struct MekCommandIntent: AppIntent {
         if cmd.isEmpty {
             cmd = try await $prompt.requestValue("Mek dinliyor, ne yapmamı istersiniz?")
         }
-        let result = MekSocketBridge.execute(cmd)
+        let knownSingle = Set([
+            "durum", "brifing", "temizle", "karantina", "sağlık", "saglik", "analiz",
+            "performans", "bellek", "ramdisk", "fan", "depolama", "beyin", "alptuguide",
+            "io", "hafıza", "hafiza", "mcp", "güç", "guc", "ağ", "ag", "disk", "güvenlik",
+            "etkinlik", "çökmeler", "onay", "iptal", "evet", "hayır", "yardım"
+        ])
+        let pendingPath = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".jarvis/state/pending_question.json").path
+
+        var result = ""
+        for turn in 0..<3 {
+            let trimmed = cmd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = trimmed.lowercased()
+            let firstWord = lower.split(separator: " ").first.map(String.init) ?? ""
+            let routed: String
+            if knownSingle.contains(lower) || knownSingle.contains(firstWord) || lower.hasPrefix("sor ") {
+                routed = trimmed
+            } else {
+                routed = "sor [siri] " + trimmed
+            }
+            result = MekSocketBridge.execute(routed)
+            let needsFollowUp = result.contains("mek onay")
+                || result.contains("Onaylamak için")
+                || (turn < 2 && FileManager.default.fileExists(atPath: pendingPath))
+            if !needsFollowUp || turn >= 2 {
+                break
+            }
+            cmd = try await $prompt.requestValue("\(result)\nDevam etmek için yanıtınızı söyleyin:")
+            if cmd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                break
+            }
+        }
         return .result(dialog: IntentDialog(stringLiteral: result))
     }
 }
@@ -257,6 +294,34 @@ public struct MekAIAnalyzeIntent: AppIntent {
 
     public func perform() async throws -> some IntentResult & ProvidesDialog {
         let result = MekSocketBridge.execute("analiz")
+        return .result(dialog: IntentDialog(stringLiteral: result))
+    }
+}
+
+@available(macOS 13.0, *)
+public struct MekStorageIntent: AppIntent {
+    public static var title: LocalizedStringResource = "Mek Depolama"
+    public static var description = IntentDescription("Alptuguide ve AI ajan klasörleri dahil depolama ve kazanılabilir alan raporunu döner.")
+    public static var openAppWhenRun: Bool = false
+
+    public init() {}
+
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        let result = MekSocketBridge.execute("depolama")
+        return .result(dialog: IntentDialog(stringLiteral: result))
+    }
+}
+
+@available(macOS 13.0, *)
+public struct MekBrainIntent: AppIntent {
+    public static var title: LocalizedStringResource = "Mek Beyin"
+    public static var description = IntentDescription("Mac'teki tüm yapay zekâ motorlarının ve Alptuguide'ın canlı koordinasyon durumunu bildirir.")
+    public static var openAppWhenRun: Bool = false
+
+    public init() {}
+
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        let result = MekSocketBridge.execute("beyin")
         return .result(dialog: IntentDialog(stringLiteral: result))
     }
 }
@@ -345,6 +410,26 @@ public struct MekShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Mek AI Analiz",
             systemImageName: "brain.head.profile"
+        )
+        AppShortcut(
+            intent: MekStorageIntent(),
+            phrases: [
+                "\(.applicationName) depolama",
+                "\(.applicationName) Alptuguide depolama",
+                "\(.applicationName) yer durumu"
+            ],
+            shortTitle: "Mek Depolama",
+            systemImageName: "internaldrive"
+        )
+        AppShortcut(
+            intent: MekBrainIntent(),
+            phrases: [
+                "\(.applicationName) beyin durumu",
+                "\(.applicationName) yapay zekalar",
+                "\(.applicationName) Alptuguide durumu"
+            ],
+            shortTitle: "Mek Beyin",
+            systemImageName: "cpu.fill"
         )
     }
 }
@@ -442,16 +527,23 @@ final class MekMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let scratchMB = st["scratch_used_mb"] as? Double ?? 0
             let scratchGB = st["scratch_size_gb"] as? Int ?? 12
             let diskFree = st["disk_free_gb"] as? Double ?? 0
+            let nvmePct = st["nvme_pct_used"] as? Int
+            let nvmeStr = nvmePct.map { " | Aşınma %\($0)" } ?? ""
             let scratchLabel = scratchMounted
-                ? String(format: "  RAM-Disk %.0f MB / %d GB  |  Boş SSD %.0f GB", scratchMB, scratchGB, diskFree)
-                : String(format: "  RAM-Disk kapalı  |  Boş SSD %.0f GB", diskFree)
+                ? String(format: "  RAM-Disk %.0f MB / %d GB  |  Boş SSD %.0f GB%@", scratchMB, scratchGB, diskFree, nvmeStr)
+                : String(format: "  RAM-Disk kapalı  |  Boş SSD %.0f GB%@", diskFree, nvmeStr)
             let sItem = NSMenuItem(title: scratchLabel, action: nil, keyEquivalent: "")
             sItem.isEnabled = false
             menu.addItem(sItem)
 
+            let agOps = st["alptuguide_ops_count"] as? Int ?? 0
+            let agMem = st["alptuguide_mem_gb"] as? Double ?? 0
+            let aiCount = st["ai_active_count"] as? Int ?? 0
             let fmAvail = st["fm_available"] as? Bool ?? false
+            let fmPart = fmAvail ? "Apple FM Hazır" : "Apple FM Kapalı"
+            let agPart = agOps > 0 ? String(format: "Alptuguide %d iş (%.1f GB)", agOps, agMem) : "Alptuguide boşta"
             let fmItem = NSMenuItem(
-                title: fmAvail ? "  🧠 Apple Foundation Models: Hazır (Cihaz İçi)" : "  🧠 Apple Foundation Models: Kapalı",
+                title: "  🧠 \(fmPart)  |  \(aiCount) AI Motoru  |  \(agPart)",
                 action: nil, keyEquivalent: ""
             )
             fmItem.isEnabled = false
@@ -464,7 +556,19 @@ final class MekMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // 2. Hızlı Performans & Ömür Eylemleri
+        // 2. Etkileşimli Beyin & Alptuguide & Performans Eylemleri
+        let askItem = NSMenuItem(title: "💬 Mek Beyin'e Sor / Komut Ver...", action: #selector(promptBrainQuery), keyEquivalent: "m")
+        askItem.target = self
+        menu.addItem(askItem)
+
+        let brainItem = NSMenuItem(title: "🧬 Birleşik AI Beyin & Motor Haritası", action: #selector(showBrainStatus), keyEquivalent: "")
+        brainItem.target = self
+        menu.addItem(brainItem)
+
+        let prepAgItem = NSMenuItem(title: "🎬 Alptuguide İçin Belleği & Çekirdekleri Hazırla", action: #selector(prepareAlptuguide), keyEquivalent: "")
+        prepAgItem.target = self
+        menu.addItem(prepAgItem)
+
         let optItem = NSMenuItem(title: "⚡ Sistemi & Uygulamaları Optimize Et", action: #selector(runOptimize), keyEquivalent: "")
         optItem.target = self
         menu.addItem(optItem)
@@ -484,7 +588,7 @@ final class MekMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fanParent.submenu = fanMenu
         menu.addItem(fanParent)
 
-        let healthItem = NSMenuItem(title: "🩺 Donanım Ömrü & Bellek Raporu", action: #selector(showHealthReport), keyEquivalent: "")
+        let healthItem = NSMenuItem(title: "🩺 Donanım Ömrü, G/Ç & Bellek Raporu", action: #selector(showHealthReport), keyEquivalent: "")
         healthItem.target = self
         menu.addItem(healthItem)
 
@@ -492,9 +596,35 @@ final class MekMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         aiItem.target = self
         menu.addItem(aiItem)
 
-        let cleanItem = NSMenuItem(title: "🧹 Akıllı Önbellek Temizliği Başlat", action: #selector(runClean), keyEquivalent: "")
+        let storageParent = NSMenuItem(title: "📦 Depolama & Alptuguide Temizliği", action: nil, keyEquivalent: "")
+        let storageMenu = NSMenu()
+        let repItem = NSMenuItem(title: "Depolama & Alptuguide Alan Raporu", action: #selector(showStorageReport), keyEquivalent: "")
+        repItem.target = self
+        storageMenu.addItem(repItem)
+        let agCleanItem = NSMenuItem(title: "Alptuguide Güvenli Önbellek Temizliği", action: #selector(runAlptuguideClean), keyEquivalent: "")
+        agCleanItem.target = self
+        storageMenu.addItem(agCleanItem)
+        let cleanItem = NSMenuItem(title: "Günlük Akıllı Önbellek Temizliği", action: #selector(runClean), keyEquivalent: "")
         cleanItem.target = self
-        menu.addItem(cleanItem)
+        storageMenu.addItem(cleanItem)
+        let deepCleanItem = NSMenuItem(title: "Derin Temizlik + APFS Klon Tekilleştirme", action: #selector(runDeepClean), keyEquivalent: "")
+        deepCleanItem.target = self
+        storageMenu.addItem(deepCleanItem)
+        storageMenu.addItem(.separator())
+        let purgeItem = NSMenuItem(title: "Pasif Proje Derleme Artıkları Analizi (Purge)", action: #selector(runPurgeScan), keyEquivalent: "")
+        purgeItem.target = self
+        storageMenu.addItem(purgeItem)
+        let instItem = NSMenuItem(title: "Unutulmuş Kurulum Dosyaları (.dmg/.pkg)", action: #selector(runInstallersScan), keyEquivalent: "")
+        instItem.target = self
+        storageMenu.addItem(instItem)
+        let slimItem = NSMenuItem(title: "Universal Uygulama Intel Dilimi Analizi (Slim)", action: #selector(runSlimScan), keyEquivalent: "")
+        slimItem.target = self
+        storageMenu.addItem(slimItem)
+        let maintItem = NSMenuItem(title: "Sistem & Bozuk Plist Bakımı", action: #selector(runMaintenance), keyEquivalent: "")
+        maintItem.target = self
+        storageMenu.addItem(maintItem)
+        storageParent.submenu = storageMenu
+        menu.addItem(storageParent)
 
         menu.addItem(.separator())
 
@@ -576,37 +706,99 @@ final class MekMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
+    private func runAsyncCommand(_ command: String, title: String = "Mek") {
+        Task.detached(priority: .userInitiated) {
+            let res = MekSocketBridge.execute(command)
+            await MainActor.run { [weak self] in
+                self?.showResult(res, title: title)
+            }
+        }
+    }
+
+    @objc private func promptBrainQuery() {
+        let alert = makeAlert()
+        alert.messageText = "Mek Beyin"
+        alert.informativeText = "Sorunuzu veya komutunuzu yazın (ör. \"Alptuguide ne kadar yer kaplıyor?\", \"depolama\", \"analiz\"):"
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        input.placeholderString = "Soru veya komut..."
+        alert.accessoryView = input
+        alert.addButton(withTitle: "Gönder")
+        alert.addButton(withTitle: "Vazgeç")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = input
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let raw = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        runAsyncCommand(raw, title: "Mek Beyin")
+    }
+
+    @objc private func showBrainStatus() {
+        runAsyncCommand("beyin", title: "Mek Birleşik Beyin")
+    }
+
+    @objc private func prepareAlptuguide() {
+        runAsyncCommand("alptuguide hazırla", title: "Alptuguide Hazırlığı")
+    }
+
     @objc private func runOptimize() {
-        let res = MekSocketBridge.execute("performans")
-        showResult(res)
+        runAsyncCommand("performans", title: "Mek Performans")
     }
 
     @objc private func setFanMode(_ sender: NSMenuItem) {
         guard let mode = sender.representedObject as? String else { return }
-        let res = MekSocketBridge.execute("fan \(mode)")
-        showResult(res)
+        runAsyncCommand("fan \(mode)", title: "Mek Fan Kipi")
     }
 
     @objc private func showHealthReport() {
-        let h = MekSocketBridge.execute("sağlık")
-        let b = MekSocketBridge.execute("bellek")
-        showResult(h + "\n\n" + b)
+        Task.detached(priority: .userInitiated) {
+            let h = MekSocketBridge.execute("sağlık")
+            let io = MekSocketBridge.execute("io")
+            let b = MekSocketBridge.execute("bellek")
+            await MainActor.run { [weak self] in
+                self?.showResult(h + "\n\n" + io + "\n\n" + b, title: "Mek Donanım & Bellek")
+            }
+        }
     }
 
     @objc private func runAIAnalysis() {
-        let res = MekSocketBridge.execute("analiz")
-        showResult(res)
+        runAsyncCommand("analiz", title: "Apple AI Analizi")
+    }
+
+    @objc private func showStorageReport() {
+        runAsyncCommand("depolama", title: "Depolama & Alptuguide Raporu")
+    }
+
+    @objc private func runAlptuguideClean() {
+        runAsyncCommand("alptuguide temizle", title: "Alptuguide Önbellek Temizliği")
     }
 
     @objc private func runClean() {
-        let res = MekSocketBridge.execute("temizle")
-        showResult(res)
+        runAsyncCommand("temizle", title: "Mek Günlük Temizlik")
+    }
+
+    @objc private func runDeepClean() {
+        runAsyncCommand("temizle derin", title: "Mek Derin Temizlik & Klon")
+    }
+
+    @objc private func runPurgeScan() {
+        runAsyncCommand("proje-temizle", title: "Proje Artıkları Analizi")
+    }
+
+    @objc private func runInstallersScan() {
+        runAsyncCommand("kurulumlar", title: "Kurulum Dosyaları (.dmg/.pkg)")
+    }
+
+    @objc private func runSlimScan() {
+        runAsyncCommand("incelt", title: "Universal Uygulama Analizi")
+    }
+
+    @objc private func runMaintenance() {
+        runAsyncCommand("bakım", title: "Sistem & Tercih Bakımı")
     }
 
     @objc private func restoreQuarantineItem(_ sender: NSMenuItem) {
         let no = sender.tag
-        let res = MekSocketBridge.execute("karantina geri \(no)")
-        showResult(res)
+        runAsyncCommand("karantina geri \(no)", title: "Karantina")
     }
 
     @objc private func revealQuarantineItem(_ sender: NSMenuItem) {
@@ -810,10 +1002,22 @@ final class MekMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.terminate(nil)
     }
 
-    private func showResult(_ text: String) {
+    private func showResult(_ text: String, title: String = "Mek") {
         let alert = makeAlert()
-        alert.messageText = "Mek"
+        alert.messageText = title
         alert.informativeText = text
+        NSApp.activate(ignoringOtherApps: true)
+        if text.contains("Onaylamak için") || text.contains("mek onay") {
+            alert.addButton(withTitle: "Onayla")
+            alert.addButton(withTitle: "Vazgeç")
+            let resp = alert.runModal()
+            if resp == .alertFirstButtonReturn {
+                runAsyncCommand("onay", title: title)
+            } else {
+                _ = MekSocketBridge.execute("iptal")
+            }
+            return
+        }
         alert.addButton(withTitle: "Tamam")
         alert.runModal()
     }

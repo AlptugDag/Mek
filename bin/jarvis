@@ -1,14 +1,41 @@
 #!/bin/bash
 # Mek command-line interface
+#   mek canlı | beyin | alptuguide [durum|hazırla|temizle] | depolama | io | proje-temizle | kurulumlar | incelt | bakım | touchid | hafıza | mcp
 #   mek brifing | durum | piyasa [thy] | izleme [ekle|çıkar] | güvenlik | karantina [geri N] | günlük | temizle [derin] | sus [dakika] | log
 #   mek kaldır <Uygulama.app|bundle-id> -> uygulamayı ve ilişkili kullanıcı kalıntılarını kaldırır
 #   mek etkinlik [aç|sesli] | çökmeler | güç | disk | ağ [test] | güncelle [...]
+#   mek sohbet           -> Mek ile canlı etkileşimli yazışma (çoklu AI beyin + ortak hafıza)
 SOCK="$HOME/.jarvis/jarvis.sock"
 case "$1" in
+  canlı|canli|panel|live|dashboard)
+    exec "$HOME/.jarvis/venv/bin/python" "$HOME/.jarvis/jarvisd/live_tui.py" "$@";;
+  sohbet|chat|konuş|konus)
+    printf '\033[1mMek Beyin\033[0m ile canlı sohbet — Apple FM / Ollama / Gemini + ortak hafıza.\n'
+    status_line=$(printf 'durum\n' | nc -U -w 5 "$SOCK" 2>/dev/null)
+    [ -n "$status_line" ] && printf '\033[2m%s\033[0m\n' "$status_line"
+    printf '\033[2mKomutlar: /beyin  /alptuguide  /depolama  /io  /hafıza  yeni konu  onay  iptal  çık\033[0m\n'
+    while IFS= read -r -e -p $'\033[36msen ›\033[0m ' line; do
+      [ -z "$line" ] && continue
+      case "$line" in çık|cik|exit|quit|q) break;; esac
+      history -s "$line"
+      case "$line" in
+        /beyin) msg="beyin";;
+        /alptuguide) msg="alptuguide";;
+        /depolama) msg="depolama";;
+        /io) msg="io";;
+        /hafıza|/hafiza) msg="hafıza";;
+        yeni\ konu|sıfırla|sifirla|unut|temizle*|depolama|durum|beyin|alptuguide*|io|hafıza*|hafiza*|mcp*|onay|iptal|evet|hayır) msg="$line";;
+        *)
+          if [ "$(printf '%s' "$line" | wc -w)" -lt 2 ] && [[ "$line" != *"?"* ]]; then msg="$line"; else msg="sor $line"; fi;;
+      esac
+      printf '\033[2m…\033[0m\r'
+      reply=$(printf '%s' "$msg" | nc -U -w 180 "$SOCK")
+      printf '\033[1;35mMek ›\033[0m %s\n' "${reply:-yanıt gelmedi (mek log)}"
+    done; exit 0;;
   kaldır|kaldir|uninstall|remove-app)
     shift
     exec "$HOME/.jarvis/venv/bin/python" "$HOME/.jarvis/jarvisd/app_uninstaller.py" "$@";;
-  brifing|durum|sağlık|saglik|ömür|omur|donanım|donanim|health|analiz|akıl|akil|ai|performans|optimize|hızlandır|hizlandir|bellek|ram|memory|llm|ramdisk|scratch|ultrascratch|fan|termal|thermal|ses|audio|yardım|yardim|help|piyasa|borsa|izleme|watchlist|güvenlik|guvenlik|sus|temizle|disk|güç|guc|power|ağ|ag|network|etkinlik|activity|çökmeler|cokmeler|crashes|güncelle|guncelle|update|reklam|adblock|karantina|günlük|gunluk|sor|ask|derin|soru|cevap|evet|hayır|hayir|kapat|dokunma|onay|iptal)
+  brifing|depolama|depo|beyin|ai-motorlar|motorlar|brain|alptuguide|hazırla|hazirla|io|proje-temizle|purge|kurulumlar|kurulum|installers|installer|incelt|slim|bakım|bakim|maintenance|touchid|touch-id|hafıza|hafiza|mcp|yeni\ konu|sıfırla|sifirla|unut|durum|sağlık|saglik|ömür|omur|donanım|donanim|health|analiz|akıl|akil|ai|performans|optimize|hızlandır|hizlandir|bellek|ram|memory|llm|ramdisk|scratch|ultrascratch|fan|termal|thermal|ses|audio|yardım|yardim|help|piyasa|borsa|izleme|watchlist|güvenlik|guvenlik|sus|temizle|disk|güç|guc|power|ağ|ag|network|etkinlik|activity|çökmeler|cokmeler|crashes|güncelle|guncelle|update|reklam|adblock|karantina|günlük|gunluk|sor|ask|derin|soru|cevap|evet|hayır|hayir|kapat|dokunma|onay|iptal)
     printf '%s' "$*" | nc -U -w 180 "$SOCK"; echo;;
   log) exec tail -f "$HOME/.jarvis/jarvisd.log";;
   söyle|soyle|say)

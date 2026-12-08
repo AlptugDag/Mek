@@ -297,6 +297,23 @@ class PerformanceEngineTests(unittest.TestCase):
             self.assertEqual(ctrl.applied_state, "boost")
             priv_mock.assert_called_with("fan-boost")
 
+            # Histerezis: sıcaklık 71°C'ye düşse bile boost'tan hemen auto'ya salınmaz (65°C + 45s eşiği)
+            state["Tp01"] = 71.0
+            priv_mock.reset_mock()
+            ctrl.tick(rendering=False, thermal_state=0)
+            self.assertEqual(ctrl.applied_state, "boost")
+            priv_mock.assert_not_called()
+
+    def test_enter_normal_respects_master_tune_cooldown(self):
+        self.mgr.profile = "performance"
+        self.mgr.last_master_tune = services.time.time()
+        with patch.object(services, "priv"), \
+             patch.object(services, "_run"), \
+             patch.object(services.ServiceManager, "cleanup_orphans", return_value=0), \
+             patch.object(services.ServiceManager, "_tune_and_prewarm_bg") as bg_mock:
+            self.mgr.enter_normal()
+            bg_mock.assert_not_called()
+
     def test_ultra_scratch_hydrates_ram_disk_and_creates_symlinks(self):
         with tempfile.TemporaryDirectory() as td:
             fake_ram = os.path.join(td, "ram_mount")

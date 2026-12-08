@@ -58,11 +58,12 @@ def _run(cmd, timeout=30):
 class UltraScratchManager:
     """400 GB/s APFS RAM-Disk ve kalıcı SSD ayna yöneticisi."""
 
-    def __init__(self, size_gb=DEFAULT_SIZE_GB, mount_point=MOUNT_POINT, adobe_common=ADOBE_COMMON, mirror_root=SSD_MIRROR_ROOT):
+    def __init__(self, size_gb=DEFAULT_SIZE_GB, mount_point=MOUNT_POINT, adobe_common=ADOBE_COMMON, mirror_root=SSD_MIRROR_ROOT, home=HOME):
         self.size_gb = size_gb
         self.mount_point = mount_point
         self.adobe_common = adobe_common
         self.mirror_root = mirror_root
+        self.home = home
         self.last_sync = 0.0
         self.last_mirror_prune = 0.0
         self._lock = threading.Lock()
@@ -128,9 +129,33 @@ class UltraScratchManager:
             os.makedirs(os.path.join(self.mount_point, "AdobeCommon"), exist_ok=True)
             os.makedirs(os.path.join(self.mount_point, "ResolveScratch"), exist_ok=True)
             os.makedirs(os.path.join(self.mount_point, "AlptuguideScratch"), exist_ok=True)
+            os.makedirs(os.path.join(self.mount_point, "MekScratch"), exist_ok=True)
             os.makedirs(os.path.join(self.mount_point, "BlenderCache"), exist_ok=True)
         except OSError:
             pass
+
+    def _setup_extra_scratch_links(self):
+        """Mek ve Alptuguide için sıfır-SSD-aşınmalı 400 GB/s RAM-Scratch bağlarını kurar."""
+        targets = []
+        mek_dir = os.path.join(self.home, ".jarvis")
+        if os.path.isdir(mek_dir):
+            targets.append((os.path.join(mek_dir, "scratch"), os.path.join(self.mount_point, "MekScratch")))
+        ag_link = os.path.join(self.home, "Library", "Application Support", "Alptuguide")
+        if os.path.isdir(ag_link):
+            ag_real = os.path.realpath(ag_link)
+            targets.append((os.path.join(ag_real, "scratch_ram"), os.path.join(self.mount_point, "AlptuguideScratch")))
+        for link_path, ram_dir in targets:
+            try:
+                os.makedirs(ram_dir, exist_ok=True)
+                open(os.path.join(ram_dir, ".metadata_never_index"), "a").close()
+                if os.path.islink(link_path):
+                    if os.readlink(link_path) != ram_dir:
+                        os.unlink(link_path)
+                        os.symlink(ram_dir, link_path)
+                elif not os.path.exists(link_path):
+                    os.symlink(ram_dir, link_path)
+            except OSError:
+                pass
 
     def _setup_symlinks_and_hydrate(self):
         """Adobe önbellek klasörlerini SSD aynasına yedekler, RAM-Diske yükler ve sembolik bağ kurar."""
@@ -171,6 +196,7 @@ class UltraScratchManager:
                     os.symlink(ram_path, orig_path)
                 except OSError:
                     pass
+        self._setup_extra_scratch_links()
 
     def symlinks_healthy(self):
         """Tüm gecikme-kritik Adobe önbellek sembolik bağlarının RAM-Diske baktığını doğrular."""
@@ -245,6 +271,24 @@ class UltraScratchManager:
         self.sync_to_ssd(force=True, mirror_delete=False)
         ram_adobe = os.path.join(self.mount_point, "AdobeCommon")
         now = time.time()
+        freed = 0
+        # AlptuguideScratch ve MekScratch altındaki 30 dk'dan eski geçici dosyaları önce temizle
+        for scratch_sub in ("AlptuguideScratch", "MekScratch"):
+            sdir = os.path.join(self.mount_point, scratch_sub)
+            if not os.path.isdir(sdir):
+                continue
+            for dp, _, fn in os.walk(sdir, topdown=False):
+                for f in fn:
+                    if f == ".metadata_never_index":
+                        continue
+                    p = os.path.join(dp, f)
+                    try:
+                        st = os.stat(p)
+                        if critical_cap or pressure >= 4 or (now - st.st_mtime) >= 1800:
+                            os.remove(p)
+                            freed += st.st_size
+                    except OSError:
+                        pass
         files = []
         for dp, _, fn in os.walk(ram_adobe):
             for f in fn:
@@ -260,9 +304,10 @@ class UltraScratchManager:
                 except OSError:
                     continue
         files.sort()  # en eskiler önce
-        freed = 0
         target_free = int(cap_bytes * 0.40)
         for _, sz, p in files:
+            if freed >= target_free:
+                break
             try:
                 os.remove(p)
                 freed += sz

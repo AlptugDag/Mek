@@ -41,6 +41,7 @@ done
 ln -sf jarvis "$BIN/mek"
 
 # --- Apple Intelligence köprüsü --------------------------------------------
+cp "$SRC/ai/jarvis-ai.swift" "$J/ai/jarvis-ai.swift"
 (swiftc -O "$SRC/ai/jarvis-ai.swift" -o "$J/ai/jarvis-ai.tmp" && mv -f "$J/ai/jarvis-ai".tmp "$J/ai/jarvis-ai") \
   || echo "Apple Intelligence köprüsü derlenemedi (hazır cümlelerle çalışır)."
 
@@ -93,8 +94,13 @@ Siri (Kestirmeler uygulaması olmadan, doğrudan):
   "Hey Siri, Mek karantinada ne var"
   "Hey Siri, Mek performans modu"
   "Hey Siri, Mek donanım sağlığı"
+  "Hey Siri, Mek depolama"
+  "Hey Siri, Mek beyin durumu"
   Yazarak kullanmak için: Sistem Ayarları > Erişilebilirlik > Siri >
   "Siri'ye Yazın" seçeneğini açın.
+
+Diğer AI ajanlar için MCP kaydı:
+  mek mcp kur
 
 Sistem alanı ve güç profilleri için bir kez:
   sudo bash ~/.jarvis/jarvisd/install_privileged.sh

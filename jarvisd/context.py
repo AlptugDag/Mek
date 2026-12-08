@@ -173,10 +173,79 @@ def thermal_state():
         return 0
 
 
+try:
+    _libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+    class _RUsageInfoV4(ctypes.Structure):
+        _fields_ = [("ri_uuid", ctypes.c_ubyte * 16), ("ri_data", ctypes.c_uint64 * 36)]
+    _libproc.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    _libproc.proc_pid_rusage.restype = ctypes.c_int
+except Exception:
+    _libproc = None
+
+_PROC_IO_PREV = {}  # pid -> (mono_ts, bytes_read, bytes_written)
+
+
+def proc_rusage(pid):
+    """Darwin libproc proc_pid_rusage(RUSAGE_INFO_V4) ile süreç başına gerçek I/O ve ayak izi."""
+    if _libproc is None:
+        return None
+    try:
+        buf = _RUsageInfoV4()
+        if _libproc.proc_pid_rusage(int(pid), 4, ctypes.byref(buf)) != 0:
+            return None
+        return {
+            "phys_footprint": int(buf.ri_data[7]),
+            "bytes_read": int(buf.ri_data[16]),
+            "bytes_written": int(buf.ri_data[17]),
+        }
+    except Exception:
+        return None
+
+
+def alptuguide_slots(slots_path=None):
+    """Alptuguide scheduler slots.json dosyasındaki canlı işçi yuvalarını okur."""
+    import json
+    path = slots_path or os.path.expanduser("~/Library/Application Support/Alptuguide/run/slots.json")
+    if not os.path.isfile(path):
+        return [], 0.0
+    try:
+        with open(path, encoding="utf-8") as fh:
+            items = json.loads(fh.read() or "[]")
+        if not isinstance(items, list):
+            return [], 0.0
+    except (OSError, ValueError):
+        return [], 0.0
+    active = []
+    total_gb = 0.0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            pid = int(item.get("pid") or 0)
+            if pid <= 0:
+                continue
+            os.kill(pid, 0)
+        except (ValueError, TypeError, ProcessLookupError):
+            continue
+        except PermissionError:
+            pass
+        mem_gib = float(item.get("mem_gib") or 0.0)
+        total_gb += mem_gib
+        active.append({
+            "pid": pid,
+            "worker": str(item.get("worker") or ""),
+            "op": str(item.get("op") or ""),
+            "mem_gib": round(mem_gib, 2),
+            "exclusive": bool(item.get("exclusive")),
+        })
+    return active, round(total_gb, 2)
+
+
 class Snapshot:
     __slots__ = ("t", "front", "front_pid", "idle", "cpu", "gpu", "mem_pct", "swap_gb", "disk_free_gb",
                  "pro_pids", "pro_procs", "render_cpu", "apps", "top_mem", "hot", "thermal", "pressure",
-                 "exes", "procs", "ppids", "llm_gb")
+                 "exes", "procs", "ppids", "llm_gb", "top_io", "disk_read_mbps", "disk_write_mbps",
+                 "alptuguide_ops", "alptuguide_mem_gb")
 
 
 _PROC_CACHE = {}  # pid -> (create_time, name, cmd, ppid): süreç ömrü boyunca değişmeyen bilgileri önbellekle
@@ -207,9 +276,13 @@ def _discover_creative_app_prefixes():
 
 
 def _proc_scan():
-    """Tek geçişte: kurgu süreçleri, render yükü, en çok bellek, CPU'yu yoranlar, çalışan program yolları ve ppid ağacı.
+    """Tek geçişte: kurgu süreçleri, render yükü, en çok bellek, CPU/disk G/Ç yoranlar, çalışan program yolları ve ppid ağacı.
     Aynı sürecin exe/cmdline/ppid bilgisi önbelleklenir; böylece her döngüde yüzlerce sysctl çağrısı yapılmaz."""
     pro, pro_procs, render, mem, hot, exes, procs, ppids = [], [], {k: 0.0 for k in _RENDER_RE}, [], [], set(), [], {}
+    io_rows = []
+    total_rd_mbps = 0.0
+    total_wr_mbps = 0.0
+    now_mono = time.monotonic()
     alive_pids = set()
     dyn_prefixes = _cached("dyn_creative_apps", 300, _discover_creative_app_prefixes)
     for p in psutil.process_iter(["pid", "ppid", "create_time", "name", "cpu_percent", "memory_info"]):
@@ -251,6 +324,20 @@ def _proc_scan():
             cpu = info.get("cpu_percent") or 0.0
             mi = info.get("memory_info")
             rss = mi.rss if mi else 0
+            ru = proc_rusage(pid)
+            if ru is not None:
+                prev_io = _PROC_IO_PREV.get(pid)
+                rd_b, wr_b = ru["bytes_read"], ru["bytes_written"]
+                _PROC_IO_PREV[pid] = (now_mono, rd_b, wr_b)
+                if prev_io and now_mono > prev_io[0]:
+                    dt_s = now_mono - prev_io[0]
+                    if dt_s >= 0.5 and rd_b >= prev_io[1] and wr_b >= prev_io[2]:
+                        rd_mbps = (rd_b - prev_io[1]) / dt_s / (1024 * 1024)
+                        wr_mbps = (wr_b - prev_io[2]) / dt_s / (1024 * 1024)
+                        total_rd_mbps += rd_mbps
+                        total_wr_mbps += wr_mbps
+                        if wr_mbps >= 0.05 or rd_mbps >= 0.1:
+                            io_rows.append((round(wr_mbps, 2), round(rd_mbps, 2), pid, name, cmd))
             procs.append((pid, name, cmd, cpu, rss))
             is_pro = bool(cmd and (_PRO_RE.search(cmd) or (dyn_prefixes and cmd.startswith(dyn_prefixes))))
             if is_pro:
@@ -269,8 +356,12 @@ def _proc_scan():
     if len(_PROC_CACHE) > len(alive_pids) + 64:
         for dead in set(_PROC_CACHE) - alive_pids:
             _PROC_CACHE.pop(dead, None)
+    if len(_PROC_IO_PREV) > len(alive_pids) + 64:
+        for dead in set(_PROC_IO_PREV) - alive_pids:
+            _PROC_IO_PREV.pop(dead, None)
     mem.sort(reverse=True)
-    return pro, pro_procs, render, mem[:8], hot, exes, procs, ppids
+    io_rows.sort(key=lambda r: (r[0] + r[1] * 0.25), reverse=True)
+    return pro, pro_procs, render, mem[:8], hot, exes, procs, ppids, io_rows[:6], round(total_rd_mbps, 2), round(total_wr_mbps, 2)
 
 
 _slow = {}  # ad -> (zaman, değer): pahalı alt süreç sorguları her turda çalışmasın
@@ -298,11 +389,12 @@ def snapshot(events=None):
     s.swap_gb = psutil.swap_memory().used / 1024 ** 3
     st = os.statvfs("/System/Volumes/Data")
     s.disk_free_gb = st.f_bavail * st.f_frsize / 1024 ** 3
-    s.pro_pids, s.pro_procs, s.render_cpu, s.top_mem, s.hot, s.exes, s.procs, s.ppids = _proc_scan()
+    s.pro_pids, s.pro_procs, s.render_cpu, s.top_mem, s.hot, s.exes, s.procs, s.ppids, s.top_io, s.disk_read_mbps, s.disk_write_mbps = _proc_scan()
     s.apps = _cached("apps", 60, running_app_names)
     s.thermal = thermal_state()
     s.pressure = memory_pressure()
     s.llm_gb = 0.0
+    s.alptuguide_ops, s.alptuguide_mem_gb = alptuguide_slots()
     if events:
         events.publish("system.snapshot", snapshot=s)
     return s

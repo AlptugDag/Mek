@@ -1,0 +1,2 @@
+#!/bin/bash
+exec "$HOME/.jarvis/venv/bin/python" "$HOME/.jarvis/jarvisd/mcp_server.py" "$@"

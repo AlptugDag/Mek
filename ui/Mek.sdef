@@ -63,5 +63,21 @@
             <cocoa class="MekScriptCommand"/>
             <result type="text" description="Fan kipi sonucu."/>
         </command>
+
+        <command name="beyin" code="MEKSBRAN" description="Bilgisayardaki tüm AI motorları ve Alptuguide koordinasyon durumunu döner.">
+            <cocoa class="MekScriptCommand"/>
+            <result type="text" description="Birleşik beyin durumu."/>
+        </command>
+
+        <command name="depolama" code="MEKSSTOR" description="Alptuguide ve AI ajan klasörleri dahil depolama raporunu döner.">
+            <cocoa class="MekScriptCommand"/>
+            <result type="text" description="Depolama raporu."/>
+        </command>
+
+        <command name="alptuguide" code="MEKSALPT" description="Alptuguide depolama kırılımını döner veya belleği Alptuguide için hazırlar.">
+            <cocoa class="MekScriptCommand"/>
+            <direct-parameter type="text" optional="yes" description="durum, hazırla veya temizle."/>
+            <result type="text" description="Alptuguide işlem sonucu."/>
+        </command>
     </suite>
 </dictionary>

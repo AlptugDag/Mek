@@ -10,10 +10,17 @@
   <br><br>
   <img src="https://img.shields.io/badge/macOS-26%2B-black" alt="macOS 26+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-M1%E2%80%93M5-blue" alt="Apple Silicon">
-  <img src="https://img.shields.io/badge/version-0.0.2.0-green" alt="v0.0.2.0">
+  <img src="https://img.shields.io/badge/version-0.3.0-green" alt="v0.3.0">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT">
 </p>
 
+> **v0.3.0:** **Alptuguide Derin Depolama & Performans Koordinasyonu, Birleşik AI Beyin, MCP Sunucusu ve Canlı Kontrol Paneli.**
+> - **Alptuguide Depolama & Aktif İş Koruması (`cleaner.py` + `ultra_scratch.py`):** `Alptuguide.app/Contents/Resources/Data` sembolik bağını çözerek gerçek kullanım kırılımını ölçer; modelleri (`models/`, `ext/scene_ai/model`), kütüphaneyi (`library/`), öğrenilen stil/hafızayı (`style/`, `memory/`, `CEP/personal`) %100 korurken geçici önbellekleri, tamamlanmış `studio/` iş kopyalarını, büyümüş logları ve `~/.claude/projects/*alptuguide-claude-*` yetim geçici oturumlarını güvenle temizler (`run/slots.json` canlı iş varken asla dokunmaz). Genişletilmiş APFS `clonefile()` tekilleştirmesiyle `node_modules` ve `envs`/`venv` içindeki özdeş dosyaları silmeden tek blokta birleştirir.
+> - **Birleşik AI Beyin & MCP (`brain.py` + `mcp_server.py` + `bin/mek-mcp`):** Apple Foundation Models, Ollama, Alptuguide (Studio:7878, MLX:11435, `slots.json`), Claude Code/Desktop, Antigravity/Gemini ve Siri App Intents arasında canlı koordinasyon, kanallar arası ortak kalıcı hafıza (`brain_memory.json`) ve `mek mcp kur` ile Claude Code / AI ajan entegrasyonu sunar.
+> - **Sıfır Bağımlılıklı NVMe SMART, Disk G/Ç & Termal Histerezis (`disk_health.py` + `context.py` + `thermal_fan.py`):** Yerleşik `diskutil` üzerinden NVMe aşınma (%), TBW ve günlük yazma hızı; Darwin `libproc` ile süreç başına gerçek MB/s okuma/yazma izleme ve SSD yazma fırtınası dizginleme; 65°C `boost -> auto` histerezisi ve 15 dakikalık `enter_normal` soğuma kilidi.
+> - **Canlı Kontrol Merkezi (`mek canlı`) & Çok Turlu Siri/Menü Çubuğu:** Gerçek zamanlı terminal TUI paneli, donmayan asenkron menü çubuğu aksiyonları, hızlı soru/onay diyaloğu ve Siri ile 3 tura kadar kesintisiz çok adımlı diyalog.
+> - **Mole v1.76.0 Derin Temizlik & Güvenlik Standartları (`mole_tools.py` + `app_uninstaller.py`):** APFS case-fold koruması, Chromium `code_sign_clone` ve Playwright MCP / JetBrains / Instruments iz temizliği, `.DS_Store` yoksaymalı pasif proje artıkları (`mek proje-temizle`), bağlı DMG korumalı 12 konumlu kurulum tarayıcı (`mek kurulumlar`), APFS klon üzerinde doğrulanmış Universal Intel dilimi inceltici (`mek incelt`), `/usr/bin/plutil` bozuk tercih onarıcı (`mek bakım`), `mek touchid` ve `--keep-data` / `--trash` destekli uygulama kaldırıcı.
+>
 > **v0.0.2.0:** **Saf Performans, Donanım Ömrü ve Doğrudan Apple Foundation Models Entegrasyonu.**
 > Mek artık gereksiz proje yedekleme (Proje Zaman Makinesi) ve kaba kurgu / LUT / viral hook otomasyon
 > yüklerinden tamamen arındırılarak tek bir hedefe odaklandı: **Apple Silicon Mac'in ve tüm uygulamaların

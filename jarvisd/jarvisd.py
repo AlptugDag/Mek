@@ -29,10 +29,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import apple
 import activity_monitor
 import adblock
+import brain
+import cleaner
 import config
 import context as ctx
 import disk_health
 import foundation_llm
+import mole_tools
 import updater
 import power_guard as power
 from events import EventBus
@@ -113,6 +116,7 @@ class Mek:
         self.llm_ram = LLMRamCoordinator()
         self._last_llm_gb = 0.0
         self.memory_budget = MemoryBudget(self.cfg)
+        self.brain = brain.MekBrain(self)
         self.questions = QuestionBox(
             notify=self.notify,
             speak=self.speak,
@@ -615,7 +619,10 @@ class Mek:
         self.was_away = away
 
         for name, dur in self.renders.update(s.render_cpu, now_s):
-            self.notify(f"{self.T}, {name} işi bitti, yaklaşık {int(dur // 60)} dakika sürdü.", urgent=True)
+            msg = f"{self.T}, {name} işi bitti, yaklaşık {int(dur // 60)} dakika sürdü."
+            if getattr(self, "brain", None):
+                self.brain.memory.add_episode("render", f"{name} işi bitti (~{int(dur // 60)} dk)")
+            self.notify(msg, urgent=True)
 
         if s.pro_pids and not away:
             self.pro_session_start = self.pro_session_start or now_s
@@ -660,6 +667,29 @@ class Mek:
                     self.notify(f"{name} arka planda işlemciyi yoruyordu, kurguyu yavaşlatmasın diye "
                                 "verimlilik çekirdeklerine aldım.")
         self.__dict__["_hot"] = {p: c for p, c in seen.items() if p in alive}
+
+        # Yüksek SSD yazma fırtınası (>35 MB/s) üreten kurgu-dışı arka plan süreçlerini dizginle:
+        io_seen = self.__dict__.setdefault("_io_hot", {})
+        io_alive = set()
+        for wr_mbps, _rd_mbps, pid, name, cmd in (getattr(s, "top_io", ()) or ()):
+            if wr_mbps < 35.0:
+                continue
+            target = cmd or name or ""
+            if (pid == os.getpid()
+                    or pid in lineage
+                    or re.search(r"kernel_task|WindowServer|coreaudiod|launchd|siri|campo|assistantd|backupd|TimeMachine", name, re.I)
+                    or is_llm_process(target)
+                    or services.is_creative_or_plugin(target)):
+                continue
+            io_alive.add(pid)
+            io_seen[pid] = io_seen.get(pid, 0) + 1
+            if io_seen[pid] >= 3 and pid not in tamed:
+                subprocess.run(["/usr/sbin/taskpolicy", "-b", "-p", str(pid)], capture_output=True)
+                tamed.add(pid)
+                log.info("Yüksek SSD yazımı nedeniyle arka plana alındı: %s (pid=%d, %.1f MB/s)", name, pid, wr_mbps)
+                if getattr(self, "brain", None):
+                    self.brain.memory.add_episode("disk_io", f"{name} yüksek SSD yazımı ({wr_mbps:.1f} MB/s) nedeniyle E-çekirdeğe alındı")
+        self.__dict__["_io_hot"] = {p: c for p, c in io_seen.items() if p in io_alive}
 
     def calendar_tick(self):
         try:
@@ -756,6 +786,8 @@ class Mek:
             if big.get("adet"):
                 facts += f" Ayrıca 6 aydır açılmamış {big['adet']} büyük dosya {big['bayt'] / 1e9:.0f} GB tutuyor."
             log.info("%s | %s", facts, json.dumps(r["kategoriler"], ensure_ascii=False))
+            if getattr(self, "brain", None):
+                self.brain.memory.add_episode("temizlik", f"{tier} temizlik: {total:.2f} GB boşaldı")
             if tier != "gunluk" or total >= 0.5:
                 self.notify(ai_phrase(facts, "1-3 kısa cümleyle") or facts, urgent=(tier == "acil"), title="Bakım")
         threading.Thread(target=run, daemon=True).start()
@@ -847,12 +879,16 @@ class Mek:
                     active_exes = [exe for pid, exe, _, _ in getattr(s, "pro_procs", ()) if pid in w_pids]
                     us = getattr(self.services, "ultra_scratch", None)
                     scratch_gb = (us.used_bytes() / (1024 ** 3)) if us else 0.0
-                    extra = round(float(self._last_llm_gb or 0.0) + scratch_gb, 2)
+                    ag_mem = float(getattr(s, "alptuguide_mem_gb", 0.0) or 0.0)
+                    extra = round(max(float(self._last_llm_gb or 0.0), ag_mem) + scratch_gb, 2)
                     self.memory_budget.tick(s.exes, active_exes=active_exes, extra_reserve_gb=extra)
                 self._safe_step("memory_budget", _budget_tick)
 
-            if (getattr(s, "pressure", 1) >= 2 or getattr(s, "mem_pct", 0.0) >= 75.0) and self.security._due("llm_relief", 60):
-                self._safe_step("llm_relief", lambda: self.llm_ram.maybe_relieve(s, self.cfg, pro_active=bool(s.pro_pids)))
+            ag_heavy = float(getattr(s, "alptuguide_mem_gb", 0.0) or 0.0) >= 8.0 or any(
+                op.get("exclusive") for op in (getattr(s, "alptuguide_ops", ()) or ())
+            )
+            if (getattr(s, "pressure", 1) >= 2 or getattr(s, "mem_pct", 0.0) >= 75.0 or ag_heavy) and self.security._due("llm_relief", 60):
+                self._safe_step("llm_relief", lambda: self.llm_ram.maybe_relieve(s, self.cfg, pro_active=bool(s.pro_pids or ag_heavy)))
 
             if getattr(s, "pressure", 1) >= 2 and self.security._due("memory_relief", 120):
                 self._safe_step("memory_relief", lambda: self.check_memory_relief(s))
@@ -955,32 +991,34 @@ class Mek:
                     if self.running:
                         log.warning("Soket kabul edilemedi: %s", e)
                     continue
-                try:
-                    conn.settimeout(180)
-                    with conn:
-                        cmd = self._read_command(conn)
-                        if not cmd:
-                            continue
-                        try:
-                            reply = self.command(cmd)
-                        except Exception:
-                            # Eskiden istisna dış döngüye düşüyor, istemciye
-                            # hiç yanıt gitmiyor ve `mek ...` 180 sn donuyordu.
-                            log.exception("Komut başarısız: %s", cmd[:120])
-                            reply = ("Komutu işlerken bir hata oluştu; ayrıntı için "
-                                     "`mek log` çıktısına bakın.")
-                        if not cmd.lower().startswith("odak "):
-                            conn.sendall((reply or "ok").encode("utf-8"))
-                except (BrokenPipeError, ConnectionResetError, socket.timeout):
-                    pass
-                except Exception as e:
-                    log.warning("Soket: %s", e)
+                threading.Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
         finally:
             srv.close()
             try:
                 os.unlink(config.SOCKET_PATH)
             except OSError:
                 pass
+
+    def _serve_conn(self, conn):
+        """Her istemci ayrı iş parçacığında: uzun bir sohbet sorusu odak/menü komutlarını bekletmez."""
+        try:
+            conn.settimeout(180)
+            with conn:
+                cmd = self._read_command(conn)
+                if not cmd:
+                    return
+                try:
+                    reply = self.command(cmd)
+                except Exception:
+                    log.exception("Komut başarısız: %s", cmd[:120])
+                    reply = ("Komutu işlerken bir hata oluştu; ayrıntı için "
+                             "`mek log` çıktısına bakın.")
+                if not cmd.lower().startswith("odak "):
+                    conn.sendall((reply or "ok").encode("utf-8"))
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            pass
+        except Exception as e:
+            log.warning("Soket: %s", e)
 
     @staticmethod
     def _read_command(conn, limit=64 * 1024):
@@ -1090,6 +1128,8 @@ class Mek:
                 advice["health_score"], action, advice["summary"],
             )
             if applied:
+                if getattr(self, "brain", None):
+                    self.brain.memory.add_episode("otonom", f"AI koruma ({action}): {advice['summary']}")
                 self.notify(f"Apple AI koruma: {advice['summary']} {applied}", title="Mek Performans")
         except Exception as e:
             log.debug("Otonom Apple Foundation Models analizi atlandı: %s", e)
@@ -1172,6 +1212,171 @@ class Mek:
         if c in ("sağlık", "saglik", "ömür", "omur", "donanım", "donanim", "health"):
             return self.hardware_longevity_report()
 
+        if c in ("beyin", "ai-motorlar", "ai motorlar", "motorlar", "brain"):
+            b = getattr(self, "brain", None)
+            return b.format_status(getattr(self, "snap", None)) if b else "Beyin koordinatörü etkin değil."
+
+        if c == "brain_json":
+            b = getattr(self, "brain", None)
+            return json.dumps(b.status(getattr(self, "snap", None)) if b else {}, ensure_ascii=False)
+
+        if c in ("alptuguide", "alptuguide durum", "alptuguide status"):
+            ag = cleaner.alptuguide_breakdown()
+            b = getattr(self, "brain", None)
+            st = b.status(getattr(self, "snap", None), check_ports=True)["engines"]["alptuguide"] if b else {}
+            bol = ag["bolumler"]
+            slots = ag["aktif_isler"]["slots"]
+            slot_txt = (
+                ", ".join(f"{x.get('worker')}/{x.get('op')} ({x.get('mem_gib', 0)} GB)" for x in slots)
+                if slots else "yok (boşta)"
+            )
+            return (
+                f"Alptuguide Toplam: {ag['toplam_bayt'] / 1e9:.1f} GB (veri kökü: {ag['data_real']})\n"
+                f"• Modeller: {(bol['sahne_ai_model'] + bol['modeller']) / 1e9:.1f} GB "
+                f"(Sahne AI {bol['sahne_ai_model'] / 1e9:.1f} GB, Diğer Modeller {bol['modeller'] / 1e9:.1f} GB)\n"
+                f"• Kütüphane: {bol['kutuphane'] / 1e9:.1f} GB | Ortamlar (envs/venv): {bol['ortamlar'] / 1e9:.1f} GB | "
+                f"Eklentiler: {bol['eklentiler_diger'] / 1e9:.1f} GB\n"
+                f"• CEP Motor: {bol['cep_motor'] / 1e9:.1f} GB | Stil & Hafıza: {bol['stil_hafiza'] / 1e6:.0f} MB | "
+                f"Önbellek/Geçici: {bol['onbellek_gecici'] / 1e6:.0f} MB | Claude Geçici Oturumlar: {bol['claude_gecici_oturum'] / 1e6:.0f} MB\n"
+                f"• Aktif İşçiler (slots): {slot_txt} | Studio:7878={'Açık' if st.get('studio_server') else 'Uykuda'} | "
+                f"MLX:11435={'Açık' if st.get('mlx_brain_server') else 'Uykuda'}"
+            )
+
+        if c in ("alptuguide hazırla", "alptuguide hazirla") or c.startswith(("hazırla ", "hazirla ")):
+            parts = c.split()
+            target = "alptuguide"
+            need_gb = 16.0
+            if c.startswith(("hazırla ", "hazirla ")) and len(parts) >= 2:
+                target = parts[1]
+                if len(parts) >= 3:
+                    try:
+                        need_gb = float(parts[2])
+                    except ValueError:
+                        pass
+            return brain.prepare_workload(self, target=target, need_gb=need_gb)["summary"]
+
+        if c in ("alptuguide temizle", "alptuguide clean"):
+            ag_busy = cleaner.alptuguide_active_jobs()["busy"]
+            if ag_busy:
+                return "Alptuguide şu an aktif iş çalıştırıyor; geçici dosyalara güvenlik nedeniyle dokunulmadı."
+            cl = cleaner.Cleaner(dry=False, tier="gunluk")
+            cl.yapay_zeka()
+            freed_mb = sum(cl.freed.values()) / (1024 * 1024)
+            if getattr(self, "brain", None):
+                self.brain.memory.add_episode("temizlik", f"Alptuguide önbellek temizliği: {freed_mb:.1f} MB")
+            return f"Alptuguide önbellek, geçici iş ve yetim oturum temizliği tamamlandı: {freed_mb:.1f} MB boşaldı (modeller, kütüphane, stil ve hafıza korundu)."
+
+        if c in ("io", "disk io", "disk g/ç", "g/ç"):
+            s = getattr(self, "snap", None)
+            wear = disk_health.nvme_wear_stats()
+            top = getattr(s, "top_io", ()) if s else ()
+            io_txt = ", ".join(f"{nm} (Y:{wr:.1f}/O:{rd:.1f} MB/s)" for wr, rd, _pid, nm, _cmd in top[:5]) or "yoğun G/Ç yok"
+            wear_txt = ""
+            if wear:
+                daily = f", günlük yazma {wear['daily_write_gb']} GB/gün" if wear.get("daily_write_gb") is not None else ""
+                wear_txt = f" | NVMe SMART: %{wear.get('percentage_used')} aşınma, {wear.get('tbw')} TBW{daily}"
+            return (
+                f"Anlık Disk G/Ç: Yazma {getattr(s, 'disk_write_mbps', 0.0):.1f} MB/s, "
+                f"Okuma {getattr(s, 'disk_read_mbps', 0.0):.1f} MB/s | En yoğun süreçler: {io_txt}{wear_txt}."
+            )
+
+        if c in ("hafıza", "hafiza") or c.startswith(("hafıza ", "hafiza ")):
+            b = getattr(self, "brain", None)
+            if not b:
+                return "Beyin hafızası etkin değil."
+            rest = cmd.split(None, 1)[1].strip() if " " in cmd.strip() else "liste"
+            rl = rest.lower()
+            if rl in ("liste", "list", "durum"):
+                notes = b.memory.list_notes()
+                eps = b.memory.recent_episodes(limit=5)
+                n_txt = "\n".join(f"  {i + 1}) {n['text']}" for i, n in enumerate(notes)) or "  (kayıtlı not yok)"
+                e_txt = "\n".join(f"  [{e['time']}] {e['text']}" for e in eps) or "  (olay yok)"
+                return f"Beyin Hafızası Notları:\n{n_txt}\nSon Otonom Olaylar:\n{e_txt}"
+            if rl.startswith(("ekle ", "add ")):
+                _, msg = b.memory.add_note(rest.split(None, 1)[1])
+                return msg
+            if rl.startswith(("sil ", "çıkar ", "cikar ", "remove ")):
+                arg = rest.split(None, 1)[1].strip()
+                if arg.isdigit():
+                    _, msg = b.memory.remove_note(int(arg))
+                    return msg
+                return "Kullanım: `mek hafıza sil <no>`"
+            if rl in ("olaylar", "episodes"):
+                eps = b.memory.recent_episodes(limit=12)
+                return "\n".join(f"[{e['time']}] ({e['kind']}) {e['text']}" for e in eps) or "Kayıtlı olay yok."
+            return "Kullanım: `mek hafıza [liste|ekle <metin>|sil <no>|olaylar]`"
+
+        if c in ("mcp", "mcp durum") or c.startswith("mcp "):
+            arg = c.split(None, 1)[1].strip() if " " in c else "durum"
+            if arg in ("kur", "install"):
+                _, msg = brain.install_mcp_config()
+                return msg
+            st = brain.mcp_status()
+            clients = ", ".join(st["registered_clients"]) if st["registered_clients"] else "yok (`mek mcp kur` ile eklenebilir)"
+            return f"Mek MCP Sunucusu: {'Hazır' if st['binary_ready'] else 'Eksik'} ({st['bin_path']}) | Kayıtlı istemciler: {clients}"
+
+        if c in ("proje-temizle", "proje temizle", "purge") or c.startswith(("proje-temizle ", "proje temizle ", "purge ")):
+            apply_now = any(k in c for k in ("uygula", "temizle", "sil", "apply")) and not c.endswith("temizle")
+            # `proje-temizle uygula` veya `purge uygula` gerçek temizlik yapar; tek başına `proje-temizle` önizlemedir
+            if "uygula" in c or "apply" in c:
+                apply_now = True
+            roots = self.cfg.get("purge_paths") if isinstance(getattr(self, "cfg", None), dict) else None
+            res = mole_tools.purge_project_artifacts(roots=roots, min_age_days=14, apply=apply_now)
+            if not res["items"]:
+                return "14 günden eski pasif proje derleme artığı (node_modules, .next, target vb.) bulunamadı."
+            top = ", ".join(f"{x['project']}/{x['artifact']} ({x['bytes'] / 1e6:.0f} MB, {x['age_days']:.0f}g)" for x in res["items"][:6])
+            total_gb = res["total_bytes"] / 1e9
+            if apply_now:
+                if getattr(self, "brain", None):
+                    self.brain.memory.add_episode("temizlik", f"Proje artıkları (Çöp Sepeti): {total_gb:.2f} GB")
+                return f"Pasif proje artıkları Çöp Sepeti'ne taşındı ({len(res['moved'])}/{res['count']}, ~{total_gb:.2f} GB): {top}."
+            return f"Pasif proje artıkları ({res['count']} adet, ~{total_gb:.2f} GB): {top}. Temizlemek için: `mek proje-temizle uygula`."
+
+        if c in ("kurulumlar", "kurulum", "installers", "installer") or c.startswith(("kurulumlar ", "installers ")):
+            do_clean = any(k in c for k in ("temizle", "sil", "clean", "uygula"))
+            if do_clean:
+                res = mole_tools.clean_installers(min_age_days=14, apply=True)
+                if not res["moved"]:
+                    return "14 günden eski ve bağlı olmayan silinebilir kurulum dosyası (.dmg/.pkg) bulunamadı."
+                total_gb = sum(x["bytes"] for x in res["moved"]) / 1e9
+                if getattr(self, "brain", None):
+                    self.brain.memory.add_episode("temizlik", f"Eski kurulum dosyaları (Çöp Sepeti): {total_gb:.2f} GB")
+                return f"{len(res['moved'])} eski kurulum dosyası Çöp Sepeti'ne taşındı (~{total_gb:.2f} GB)."
+            res = mole_tools.scan_installers(min_age_days=0)
+            if not res["items"]:
+                return "Tarama yapılan konumlarda kurulum dosyası (.dmg/.pkg/.iso/.xip) bulunamadı."
+            top = ", ".join(f"{x['name']} ({x['bytes'] / 1e6:.0f} MB, {x['age_days']:.0f}g)" for x in res["items"][:6])
+            return (
+                f"{res['count']} kurulum dosyası bulundu (~{res['total_bytes'] / 1e9:.2f} GB, bağlı DMG'ler hariç): {top}. "
+                "14+ gün eskileri Çöp Sepeti'ne taşımak için: `mek kurulumlar temizle`."
+            )
+
+        if c in ("incelt", "slim") or c.startswith(("incelt ", "slim ")):
+            rest = cmd.split(None, 1)[1].strip() if " " in cmd.strip() else ""
+            if rest and not rest.lower().startswith(("tara", "list", "durum")):
+                apply_now = "--uygula" in rest or "--apply" in rest
+                target_app = rest.replace("--uygula", "").replace("--apply", "").strip()
+                res = mole_tools.slim_app(target_app, dry_run=not apply_now)
+                return res["message"]
+            res = mole_tools.scan_universal_apps()
+            if not res["supported"]:
+                return "Uygulama inceltme yalnızca Apple Silicon (ARM64) Mac'lerde geçerlidir."
+            if not res["items"]:
+                return "İnceltilebilecek (Apple/Adobe/Alptuguide dışı) evrensel x86_64+arm64 uygulama bulunamadı."
+            top = ", ".join(f"{x['app']} (~{x['reclaim_bytes'] / 1e6:.0f} MB)" for x in res["items"][:6])
+            return (
+                f"{res['count']} evrensel uygulamada ~{res['total_bytes'] / 1e9:.2f} GB Intel (x86_64) kodu tespit edildi: {top}. "
+                "Önizleme/uygulama: `mek incelt /Applications/Uygulama.app [--uygula]`."
+            )
+
+        if c in ("bakım", "bakim", "maintenance") or c.startswith(("bakım ", "bakim ")):
+            dry_run = "önizle" in c or "onizle" in c or "dry" in c
+            res = mole_tools.system_maintenance(dry_run=dry_run)
+            return res["message"]
+
+        if c in ("touchid", "touch-id"):
+            return mole_tools.touchid_status()["message"]
+
         if c in ("analiz", "akıl", "akil", "ai", "ai analiz", "sistem analizi") or c.startswith(("analiz ", "ai ")):
             if "durum" in c or "status" in c:
                 fm = foundation_llm.status(force=True)
@@ -1186,6 +1391,11 @@ class Mek:
             us = getattr(self.services, "ultra_scratch", None) if hasattr(self, "services") else None
             us_st = us.status_dict() if us and hasattr(us, "status_dict") else {}
             fm = foundation_llm.status()
+            wear = disk_health.nvme_wear_stats() or {}
+            b = getattr(self, "brain", None)
+            b_st = b.status(s, check_ports=False) if b else {}
+            ag_agent = getattr(self, "agent", None)
+            qbox = getattr(self, "questions", None)
             payload = {
                 "profile": getattr(self.services, "profile", "normal") if hasattr(self, "services") else "normal",
                 "front": getattr(s, "front", "") if s else "",
@@ -1209,6 +1419,15 @@ class Mek:
                 "scratch_used_mb": us_st.get("used_mb", 0.0),
                 "scratch_size_gb": us_st.get("size_gb", 12),
                 "fm_available": bool(fm.get("available")),
+                "alptuguide_ops_count": len(getattr(s, "alptuguide_ops", ()) or ()) if s else 0,
+                "alptuguide_mem_gb": float(getattr(s, "alptuguide_mem_gb", 0.0) or 0.0) if s else 0.0,
+                "ai_active_count": int((b_st.get("engines") or {}).get("active_count", 0)),
+                "disk_write_mbps": float(getattr(s, "disk_write_mbps", 0.0) or 0.0) if s else 0.0,
+                "disk_read_mbps": float(getattr(s, "disk_read_mbps", 0.0) or 0.0) if s else 0.0,
+                "nvme_pct_used": wear.get("percentage_used"),
+                "nvme_tbw": wear.get("tbw"),
+                "pending_confirm": bool(getattr(ag_agent, "pending", None)),
+                "pending_question": bool(qbox and qbox.pending()),
             }
             return json.dumps(payload, ensure_ascii=False)
 
@@ -1296,11 +1515,16 @@ class Mek:
             return tf.report()
 
         if c in ("yardım", "yardim", "help"):
-            return ("Komutlar: brifing, durum, sağlık (donanım & ömür), analiz [uygula] (Apple Foundation Models), "
-                    "performans (optimize), bellek, llm [durum|boşalt], ramdisk, fan [durum|sessiz|otomatik|performans], "
-                    "ses [durum|sistem|hoparlör|seviye <N>|test], izleme [ekle|çıkar <sembol>], piyasa <sembol>, "
-                    "temizle [derin], disk, ağ [test], güç, güvenlik, etkinlik [aç|sesli], soru, cevap <seçenek>, "
-                    "güncelle [kontrol|durum|şimdi], karantina [geri <no>], günlük [adet], sor <serbest soru> (ya da doğrudan yazın), onay, iptal, reklam [durum|aç|güncelle|kapat], sus <dakika>. "
+            return ("Komutlar: brifing, durum, canlı (interaktif panel), beyin (tüm AI motorları), "
+                    "alptuguide [durum|hazırla|temizle], depolama, io (disk G/Ç), "
+                    "proje-temizle [uygula], kurulumlar [temizle], incelt [<Uygulama.app>], bakım, touchid, "
+                    "sağlık (donanım & ömür), analiz [uygula] (Apple Foundation Models), performans (optimize), "
+                    "bellek, llm [durum|boşalt], ramdisk, fan [durum|sessiz|otomatik|performans], "
+                    "ses [durum|sistem|hoparlör|seviye <N>|test], hafıza [liste|ekle <not>|sil <no>|olaylar], "
+                    "mcp [durum|kur], izleme [ekle|çıkar <sembol>], piyasa <sembol>, temizle [derin], disk, "
+                    "ağ [test], güç, güvenlik, etkinlik [aç|sesli], soru, cevap <seçenek>, "
+                    "güncelle [kontrol|durum|şimdi], karantina [geri <no>], günlük [adet], "
+                    "sor <serbest soru> (ya da doğrudan yazın), onay, iptal, reklam [durum|aç|güncelle|kapat], sus <dakika>. "
                     "Yalnızca tanımlı ve güvenli eylemler yürütülür; Mek keyfî terminal komutu çalıştırmaz.")
         if c in ("güç", "guc", "power", "güç durumu", "guc durumu", "power status"):
             state = power.read_power_status()
@@ -1365,6 +1589,39 @@ class Mek:
             text = apple.market_report(cmd.split(" ", 1)[1] if " " in cmd else "genel", self.cfg["market_watchlist"])
             self.speak(text, force=True)
             return text
+        if c == "depolama_json":
+            return json.dumps(cleaner.storage_report(), ensure_ascii=False)
+        if c in ("depolama", "depo", "yer", "alan", "storage", "depolama raporu"):
+            try:
+                r = subprocess.run([PY, os.path.join(os.path.dirname(__file__), "cleaner.py"), "--ai-rapor"],
+                                   capture_output=True, text=True, timeout=600)
+                d = json.loads(r.stdout)
+            except Exception as e:
+                return f"Depolama raporu alınamadı: {type(e).__name__}"
+            ag = d.get("alptuguide") or {}
+            bol = ag.get("bolumler") or {}
+            ag_gb = (ag.get("toplam_bayt") or 0) / 1e9
+            top = ", ".join(f"{a} {b / 1e9:.1f} GB" for a, b in d["klasorler"][:6])
+            gain = sum(d["kazanilabilir"].values()) / 1e9
+            nvme = d.get("nvme") or {}
+            nvme_txt = (
+                f" | NVMe: %{nvme['percentage_used']} aşınma, {nvme['tbw']} TBW"
+                if nvme.get("percentage_used") is not None else ""
+            )
+            ag_line = (
+                f"\nAlptuguide: {ag_gb:.1f} GB "
+                f"(Modeller {(bol.get('sahne_ai_model', 0) + bol.get('modeller', 0)) / 1e9:.1f} GB, "
+                f"Kütüphane {bol.get('kutuphane', 0) / 1e9:.1f} GB, "
+                f"Ortamlar {bol.get('ortamlar', 0) / 1e9:.1f} GB, "
+                f"CEP {bol.get('cep_motor', 0) / 1e9:.1f} GB, "
+                f"Geçici/Önbellek {bol.get('onbellek_gecici', 0) / 1e6:.0f} MB, "
+                f"Claude yetim oturumlar {bol.get('claude_gecici_oturum', 0) / 1e6:.0f} MB)."
+            ) if ag_gb > 0 else ""
+            return (f"Boş alan {d['bos_gb']:.0f} GB{nvme_txt}. En büyük AI/ajan klasörleri: {top}.{ag_line}\n"
+                    + (f"Derin temizlik ve APFS klonlamayla ~{gain:.1f} GB kazanılabilir (`mek temizle derin`)."
+                       if gain >= 0.05 else "Şu an temizlenecek AI artığı ya da kopya dosya yok."))
+        if c in ("yeni konu", "sıfırla", "sifirla", "unut", "konuyu sıfırla", "reset"):
+            return self.agent.reset()
         if c.startswith("temizle"):
             tier = "haftalik" if any(k in c for k in ("derin", "haftalik", "kalıntı", "kalinti")) else "gunluk"
             has_pro = bool(self.snap and self.snap.pro_pids)

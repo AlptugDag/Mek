@@ -186,6 +186,7 @@ RENDER_CPU = 280.0     # 10 çekirdekli M1 Max'te çok çekirdekli gerçek rende
 IDLE_GRACE_S = 45      # önden çekildikten sonra performans kipinde kalma süresi
 BG_PARK_DELAY_S = 15   # başka bir kurgu uygulaması aktifken arka plandaki ikincil kurgu uygulamasını Tier-3'e alma gecikmesi
 PURGE_COOLDOWN_S = 180 # iki otomatik RAM önbellek temizliği (purge) arası en az süre
+MASTER_TUNE_COOLDOWN_S = 900  # enter_normal() sonrası tekrar motor/master ayar taraması arası en az süre (15 dk)
 
 
 def _run(cmd, **kw):
@@ -271,6 +272,8 @@ class ServiceManager:
         self.next_scratch_tick = 0.0
         self.last_adobe_seen = time.time()
         self.last_purge = 0.0
+        self.last_master_tune = 0.0
+        self._tune_lock = threading.Lock()
         self.last_front_pro = None
         self.prewarmer = PreWarmer()
         self.ultra_scratch = UltraScratchManager()
@@ -281,6 +284,7 @@ class ServiceManager:
         self._ensure_plugin_services()
         _run(["/bin/launchctl", "limit", "maxfiles", "65536", "200000"])
         if os.access(MASTER_SETUP, os.X_OK):
+            self.last_master_tune = time.time()
             subprocess.Popen([MASTER_SETUP], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         threading.Thread(target=self._tune_and_prewarm_bg, daemon=True).start()
 
@@ -288,7 +292,9 @@ class ServiceManager:
         try:
             self.ultra_scratch.ensure_mounted()
             cfg = config.load()
-            app_tuner.tune_all()
+            with self._tune_lock:
+                app_tuner.tune_all()
+                self.last_master_tune = time.time()
             pressure = ctx.memory_pressure() if hasattr(ctx, "memory_pressure") else 1
             if isinstance(pressure, dict):
                 pressure = int(pressure.get("level", 1))
@@ -545,6 +551,11 @@ class ServiceManager:
         alive_bloat = set()
         alive_ipc = set()
         lineage = _lineage_pids(getattr(snap, "pro_pids", ()), getattr(snap, "ppids", None)) if snap else set()
+        ag_pids = {
+            int(op.get("pid", 0))
+            for op in (getattr(snap, "alptuguide_ops", ()) or ())
+            if isinstance(op, dict) and op.get("pid")
+        } if snap else set()
         for pid, name, cmd, cpu, _ in _iter_procs(snap):
             try:
                 target = cmd or name or ""
@@ -566,8 +577,8 @@ class ServiceManager:
                 # Kurgu paketleri, alt süreç ağaçları, eklentiler ve bağlı servisler (Red Giant, Maxon,
                 # BorisFX, Dehancer, FxFactory, sağlıklı CEPHtmlEngine, dynamiclinkmanager vb.) kesinlikle
                 # kısıtlanmaz; aksine tam performansa (Tier-0, P-çekirdek) açılır!
-                if (pid in lineage or is_creative_or_plugin(target)) and not ADOBE_MARKETING_BLOAT_RE.search(target):
-                    if pid in lineage or CREATIVE_IPC_RE.search(target) or is_creative_or_plugin(target):
+                if (pid in lineage or pid in ag_pids or is_creative_or_plugin(target)) and not ADOBE_MARKETING_BLOAT_RE.search(target):
+                    if pid in lineage or pid in ag_pids or CREATIVE_IPC_RE.search(target) or is_creative_or_plugin(target):
                         alive_ipc.add(pid)
                         if pid not in self.unthrottled_ipc:
                             _run(["/usr/sbin/taskpolicy", "-B", "-t", "0", "-l", "0", "-p", str(pid)])
@@ -764,12 +775,16 @@ class ServiceManager:
         for plist in self.stopped_agents:
             _run(["/bin/launchctl", "bootstrap", f"gui/{UID}", plist])
         self.stopped_agents = []
-        # Premiere/AE/Photoshop kapandıysa yetim yardımcı süreçleri temizle ve iç motor ayarlarını yenile
+        # Premiere/AE/Photoshop kapandıysa yetim yardımcı süreçleri temizle;
+        # kısa işlerden sonra disk/alt süreç fırtınası yaratmamak için master setup/app_tuner en fazla 15 dk'da bir tazelenir
         self.cleanup_orphans(force=True)
         priv("normal")
-        if os.access(MASTER_SETUP, os.X_OK):
-            subprocess.Popen([MASTER_SETUP], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        threading.Thread(target=self._tune_and_prewarm_bg, daemon=True).start()
+        now = time.time()
+        if now - self.last_master_tune >= MASTER_TUNE_COOLDOWN_S:
+            self.last_master_tune = now
+            if os.access(MASTER_SETUP, os.X_OK):
+                subprocess.Popen([MASTER_SETUP], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            threading.Thread(target=self._tune_and_prewarm_bg, daemon=True).start()
 
     def _periodic_scratch(self, pressure=1, mem_pct=0.0, active_editing=False, rendering=False):
         try:
