@@ -292,6 +292,27 @@ class Cleaner:
                     except OSError:
                         pass
 
+    def trash_age(self, days):
+        """Çöp Sepeti'ni, öğenin SEPETE ATILDIĞI zamana göre boşaltır (taşıma ctime'ı günceller).
+        Böylece eski tarihli bir dosya sepete atıldığı gün silinmez; her öğe en az `days` gün geri alınabilir."""
+        root = H(".Trash")
+        limit = time.time() - days * DAY
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            return  # Tam Disk Erişimi yok
+        for e in entries:
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if max(st.st_ctime, st.st_mtime) >= limit:
+                continue
+            if e.is_dir(follow_symlinks=False):
+                self._rm_tree(e.path, "Çöp Sepeti")
+            else:
+                self._rm_file(e.path, "Çöp Sepeti")
+
     def wipe(self, cat, path, unless_running=()):
         """Klasörün içeriğini tamamen boşaltır (klasörün kendisi kalır). Uygulama açıksa atlar."""
         if any(r.lower() in self.running for r in unless_running):
@@ -588,7 +609,7 @@ class Cleaner:
                 self.age("Geçici dosyalar", d.rstrip("/"), days)
         self.age("Mail ekleri önbelleği", H("Library/Containers/com.apple.mail/Data/Library/Mail Downloads"), 14 if self.is_deep else 30)
         self.wipe("Eski iOS güncelleme dosyaları", H("Library/iTunes/*Software Updates"))
-        self.age("Çöp Sepeti", H(".Trash"), 7 if self.is_deep else 30)
+        self.trash_age(7)
         # ~/.cache: model önbellekleri korunur, gerisi derin temizlikte 7 gün
         for d in glob.glob(H(".cache/*")):
             self.age("Araç önbellekleri", d, 7 if self.is_deep else 30)
@@ -760,7 +781,13 @@ class Cleaner:
                 dest = os.path.join(dest_root, os.path.basename(p))
                 if os.path.lexists(dest):
                     dest += f".{int(time.time())}"
-                shutil.move(p, dest)
+                try:
+                    shutil.move(p, dest)
+                except PermissionError:
+                    import app_watch
+                    if not app_watch.trash(p):
+                        raise
+                    dest = "Çöp Sepeti (Finder)"
                 with open(H(".jarvis/state/kalinti_tasinan.log"), "a") as f:
                     f.write(f"{time.strftime('%F %T')}\t{p}\t{dest}\n")
             except OSError:

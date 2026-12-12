@@ -53,7 +53,14 @@ def _trash_move(path, bucket_name, home=None):
     dest = os.path.join(dest_root, os.path.basename(path))
     if os.path.lexists(dest):
         dest += f".{int(time.time())}"
-    shutil.move(path, dest)
+    try:
+        shutil.move(path, dest)
+    except PermissionError:
+        # Tam Disk Erişimi yoksa ~/.Trash yazılamaz: Finder üzerinden geri alınabilir taşı.
+        import app_watch
+        if not app_watch.trash(path):
+            raise
+        return "Çöp Sepeti (Finder)"
     return dest
 
 
@@ -447,7 +454,9 @@ def slim_app(app_path, dry_run=True, home=None, runner=subprocess.run):
         if stripped == 0:
             return {"ok": False, "message": "İnceltilecek Intel dilimi bulunamadı; orijinal uygulama korundu."}
 
-        sign = runner(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", clone_app],
+        # Yetkiler (kamera/mikrofon/ağ), bayraklar ve hardened runtime korunarak yeniden imzalanır.
+        sign = runner(["/usr/bin/codesign", "--force", "--deep", "--sign", "-",
+                       "--preserve-metadata=entitlements,flags,runtime", clone_app],
                       capture_output=True, text=True, timeout=180)
         if sign.returncode != 0:
             return {"ok": False, "message": f"İmzalama başarısız (orijinal korundu): {sign.stderr.strip()}"}

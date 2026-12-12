@@ -580,6 +580,8 @@ class Security:
                 dn[:] = [d for d in dn if not d.startswith(".") and not d.endswith((".app", ".photoslibrary",
                                                                                        ".fcpbundle", ".prproj"))]
                 for f in fn:
+                    if f.startswith("."):  # .DS_Store, ._ çatal dosyaları
+                        continue
                     p = os.path.join(dp, f)
                     try:
                         s = os.stat(p)
@@ -588,16 +590,21 @@ class Security:
                     # medya dosyaları atlanır (zararlı taşıma riski düşük, taraması pahalı)
                     if s.st_mtime > since and s.st_size < 200 * 1024 ** 2 and not f.lower().endswith(
                             (".mov", ".mp4", ".mxf", ".braw", ".r3d", ".wav", ".aif", ".aiff", ".prproj", ".drp")):
-                        files.append(p)
-        files = files[:max_files]
-        st["t"] = time.time()
+                        files.append((s.st_mtime, p))
         if not files:
+            st["t"] = time.time()
             _save(SCAN_STATE, st)
             return 0
+        # En eskiden başlayarak parti parti: sınırı aşan dosyalar bir sonraki taramaya kalır, kaybolmaz.
+        files.sort()
+        batch = files[:max_files]
+        next_t = batch[-1][0] if len(files) > max_files else time.time()
         db = "/opt/homebrew/var/lib/clamav"
-        cmd = ["nice", "-n", "20", clam, "--no-summary", "--infected", f"--database={db}"] + files
+        cmd = ["nice", "-n", "20", clam, "--no-summary", "--infected", f"--database={db}"] + [p for _, p in batch]
         # E-çekirdeklerde, zaman aşımında süreci kesinlikle sonlandırarak.
-        out, _timed_out = mekproc.capture_background(cmd, timeout=1800)
+        out, timed_out = mekproc.capture_background(cmd, timeout=1800)
+        if not timed_out:
+            st["t"] = next_t
         found = 0
         for line in out.splitlines():
             m = re.match(r"(.+): (.+) FOUND$", line)
@@ -613,4 +620,7 @@ class Security:
     def update_av(self):
         fc = shutil.which("freshclam") or "/opt/homebrew/bin/freshclam"
         if os.path.exists(fc):
-            subprocess.run(["nice", "-n", "20", fc, "--quiet"], capture_output=True, timeout=900)
+            try:
+                subprocess.run(["nice", "-n", "20", fc, "--quiet"], capture_output=True, timeout=900)
+            except (subprocess.SubprocessError, OSError) as e:
+                log.warning("ClamAV imza güncellemesi başarısız: %s", e)

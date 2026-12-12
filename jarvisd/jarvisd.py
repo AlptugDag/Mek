@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import apple
 import activity_monitor
 import adblock
+import app_watch
 import brain
 import cleaner
 import config
@@ -130,6 +131,9 @@ class Mek:
             critical_percent=min(15, int(self.cfg["ups_shutdown_percent"])),
             critical_minutes=min(5, int(self.cfg["ups_shutdown_minutes"])))
         self.network = NetworkOptimizer(events=self.events)
+        self.apps = app_watch.AppWatcher(self.notify, events=self.events)
+        self._apps_running = False
+        self.events.subscribe("permissions.full_disk_access_missing", self._on_fda_missing)
         self.next_network_check = 0.0
         self.updating = False
         self.last_update_summary = "Henüz otomatik güncelleme kontrolü yapılmadı."
@@ -138,7 +142,13 @@ class Mek:
         self.snap = None
         self.last_spoke = 0.0
         self.muted_until = 0.0
-        self.warned = {}
+        self._warned_path = os.path.join(config.STATE_DIR, "warned.json")
+        try:
+            with open(self._warned_path, encoding="utf-8") as fh:
+                self.warned = {k: float(v) for k, v in json.load(fh).items()
+                               if time.time() - float(v) < 31 * 86400}
+        except Exception:
+            self.warned = {}
         self.alerted_events = set()
         self.market_seen = {}
         self.away_events = []
@@ -238,6 +248,30 @@ class Mek:
             log.error("UPS güvenli kapatması başlatılamadı: %s", result.stderr.strip())
             self.notify(text + " Güvenli kapatma başlatılamadı; hemen dosyalarınızı kaydedin.",
                         title="UPS kritik", urgent=True)
+
+    def _on_fda_missing(self, event, payload):
+        if self._once("fda_missing", 7 * 86400):
+            self.notify("Çöp Sepeti ve korumalı önbellekleri otomatik temizleyebilmem için Tam Disk Erişimi "
+                        "gerekiyor: Sistem Ayarları > Gizlilik ve Güvenlik > Tam Disk Erişimi'ne Mek'in "
+                        "Python'unu ekleyin.", title="Mek izni", urgent=True)
+
+    def _apps_tick(self, idle, busy):
+        if self._apps_running:
+            return
+        self._apps_running = True
+
+        def run():
+            try:
+                os.nice(10)
+            except OSError:
+                pass
+            try:
+                self.apps.tick(idle=idle, busy=busy)
+            except Exception:
+                log.exception("Uygulama izleyicisi hatası")
+            finally:
+                self._apps_running = False
+        threading.Thread(target=run, daemon=True).start()
 
     def _on_network_state_event(self, event, payload):
         self.network_state = payload["state"]
@@ -341,6 +375,14 @@ class Mek:
         now = time.time()
         if now - self.warned.get(key, 0) > gap:
             self.warned[key] = now
+            if gap >= 3600:  # uzun aralıklı uyarılar yeniden başlatmada tekrarlanmasın
+                try:
+                    tmp = self._warned_path + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as fh:
+                        json.dump(self.warned, fh)
+                    os.replace(tmp, self._warned_path)
+                except Exception:
+                    pass
             return True
         return False
 
@@ -441,6 +483,14 @@ class Mek:
                     failures.append("Apple güncelleme kontrolü: " + apple["message"])
                 else:
                     for item in apple["updates"]:
+                        if item.get("os_update"):
+                            # macOS güncellemesi: indir-kur denemesi yok, sürüm başına tek bildirim
+                            if self._once("os_update:" + item["label"], 30 * 86400):
+                                self.notify(f"{item['title']} hazır. Kurulum yönetici onayı ve yeniden başlatma "
+                                            "gerektirdiği için uygun bir anda Sistem Ayarları > Genel > "
+                                            "Yazılım Güncelleme'den kurun.", title="macOS güncellemesi")
+                            deferred.append(item["title"])
+                            continue
                         if not self.update_install_allowed():
                             deferred.append(item["title"])
                             continue
@@ -756,8 +806,10 @@ class Mek:
         """Temizlik ayrı süreçte, en düşük öncelikte (E-çekirdek, arka plan G/Ç) çalışır."""
         if getattr(self, "_cleaning", False):
             return
+        if time.time() < self.__dict__.get("_clean_retry_at", {}).get(tier, 0):
+            return
         self._cleaning = True
-        open(os.path.join(config.STATE_DIR, f"clean_{tier}"), "w").write(str(time.time()))
+        stamp = os.path.join(config.STATE_DIR, f"clean_{tier}")
 
         def run():
             try:
@@ -765,12 +817,17 @@ class Mek:
                     [PY, os.path.join(os.path.dirname(__file__), "cleaner.py"), "--tier", tier],
                     timeout=3600)
                 if timed_out or not out.strip():
-                    log.warning("Temizlik tamamlanamadı (tier=%s)", tier)
+                    log.warning("Temizlik tamamlanamadı (tier=%s); 2 saat sonra yeniden denenecek", tier)
+                    self.__dict__.setdefault("_clean_retry_at", {})[tier] = time.time() + 7200
                     return
                 r = json.loads(out.strip().splitlines()[-1])
+                # Yalnızca tamamlanan tur "yapıldı" sayılır; yarıda kalan (yeniden başlatma vb.) tekrarlanır.
+                with open(stamp, "w") as fh:
+                    fh.write(str(time.time()))
                 self.events.publish("maintenance.cleaner.completed", tier=tier, result=r)
             except Exception as e:
                 log.warning("Temizlik hatası: %s", e)
+                self.__dict__.setdefault("_clean_retry_at", {})[tier] = time.time() + 7200
                 return
             finally:
                 self._cleaning = False
@@ -790,6 +847,47 @@ class Mek:
                 self.brain.memory.add_episode("temizlik", f"{tier} temizlik: {total:.2f} GB boşaldı")
             if tier != "gunluk" or total >= 0.5:
                 self.notify(ai_phrase(facts, "1-3 kısa cümleyle") or facts, urgent=(tier == "acil"), title="Bakım")
+        threading.Thread(target=run, daemon=True).start()
+
+    def start_mole_maintenance(self):
+        """Haftalık, boştayken: eski kurulum dosyaları, bozuk tercih dosyaları ve 60 gündür dokunulmayan
+        projelerin derleme artıkları Çöp Sepeti'ne (geri alınabilir) taşınır; sonuç yalnızca bildirilir."""
+        if getattr(self, "_mole_running", False):
+            return
+        self._mole_running = True
+
+        def run():
+            try:
+                os.nice(10)
+            except OSError:
+                pass
+            parts, freed = [], 0
+            try:
+                inst = mole_tools.clean_installers(min_age_days=30, apply=True)
+                if inst["moved"]:
+                    b = sum(m["bytes"] for m in inst["moved"])
+                    freed += b
+                    parts.append(f"{len(inst['moved'])} eski kurulum dosyası ({b / 1e9:.1f} GB)")
+                art = mole_tools.purge_project_artifacts(min_age_days=60, apply=True)
+                if art["moved"]:
+                    b = sum(m["bytes"] for m in art["moved"])
+                    freed += b
+                    parts.append(f"{len(art['moved'])} terk edilmiş proje artığı ({b / 1e9:.1f} GB)")
+                mnt = mole_tools.system_maintenance(dry_run=False)
+                broken = len(mnt["broken_plists"].get("broken", []))
+                if broken:
+                    parts.append(f"{broken} bozuk tercih dosyası")
+                log.info("Haftalık Mole bakımı: %s", "; ".join(parts) or "temiz")
+                with open(os.path.join(config.STATE_DIR, "clean_mole"), "w") as fh:
+                    fh.write(str(time.time()))
+                self.events.publish("maintenance.mole.completed", parts=parts, freed=freed)
+                if parts:
+                    self.notify("Haftalık bakım: " + ", ".join(parts) + " Çöp Sepeti'ne taşındı "
+                                "(geri alınabilir).", title="Bakım")
+            except Exception:
+                log.exception("Haftalık Mole bakımı başarısız")
+            finally:
+                self._mole_running = False
         threading.Thread(target=run, daemon=True).start()
 
     def _since(self, tier):
@@ -912,6 +1010,7 @@ class Mek:
             if time.monotonic() >= self.next_network_check:
                 self._safe_step("network", self.sample_network)
             sec = self.security
+            self._apps_tick(idle, busy)
             if sec._due("power_state", 30):
                 self._safe_step("power", self.power_guard.sample)
             if sec._due("cal", 60):
@@ -957,6 +1056,8 @@ class Mek:
                     self._safe_step("clean_haftalik", lambda: self.start_clean("haftalik"))
                 elif self._since("gunluk") > 20 * 3600 and self._since("haftalik") > 20 * 3600:
                     self._safe_step("clean_gunluk", lambda: self.start_clean("gunluk"))
+                if self._since("mole") > 7 * 86400 and self._since("haftalik") > 3600:
+                    self._safe_step("mole", self.start_mole_maintenance)
                 if sec._due("freshclam", 24 * 3600):
                     threading.Thread(target=sec.update_av, daemon=True).start()
                 if (getattr(s, "pressure", 1) == 1 and getattr(s, "mem_pct", 0.0) < 70.0

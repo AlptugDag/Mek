@@ -54,7 +54,12 @@ def parse_available_updates(output, current_version):
             update_major = version_match.group(1).split(".", 1)[0]
             if update_major != current.group(1):
                 continue
+        is_os = bool(re.search(r"\bmacOS\b", label + " " + title, re.I))
         updates.append({"label": label, "title": title,
+                        # Apple Silicon'da macOS sürüm güncellemesi kullanıcı (volume owner) onayı ister;
+                        # arka planda kurulamaz, her gün GB'larca yeniden indirilmesin diye yalnızca bildirilir.
+                        "os_update": is_os,
+                        "beta": bool(re.search(r"\b(beta|release candidate|RC)\b", title + " " + label, re.I)),
                         "restart_required": bool(re.search(r"\bAction:\s*restart\b", block, re.I))})
     return updates
 

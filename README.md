@@ -2,6 +2,15 @@
   <img src="assets/mek.png" width="160" alt="Mek Logo">
 </p>
 
+> ### v0.4.0 — Arayüzsüz, disk açmayan, kendi kendini yöneten Mek
+> - **Arayüz kaldırıldı:** Menü çubuğu, `Mek.app` ve Siri App Intents kaldırıldı; Mek yalnızca arka planda çalışır ve bildirim gönderir.
+> - **Ultra-Scratch RAM-Disk emekliye ayrıldı:** Mek artık disk oluşturmaz; eski kurulumlardaki Adobe/Alptuguide önbellek bağları ilk açılışta veri kaybı olmadan SSD'ye geri taşınır.
+> - **Uygulama izleyicisi (`app_watch.py`):** Kurulan, güncellenen ve silinen uygulamaları algılar. Yeniler kategori, ad ve gerekirse cihaz içi Apple modeliyle sınıflandırılır (kurgu / oyun / yapay zekâ / geliştirici / genel); kurgu, oyun ve yapay zekâ uygulamaları performans profiline kendiliğinden girer. Silinen uygulamaların tercih, önbellek, kapsayıcı, kayıt ve başlangıç ajanları 10 dk sonra Çöp Sepeti'ne taşınır. Evrensel uygulamalar boştayken güvenlik kapılarından (App Store, kendi güncelleyicisi, anahtar zinciri/iCloud/uzantı yetkileri, yaratıcı uygulamalar muaf) geçerse yetkileri korunarak lipo ile inceltilir.
+> - **Oyun / CrossOver profili:** CrossOver, Wine, GPTK, Whisky ve Steam oyunları kurgu uygulamalarıyla aynı P-çekirdek / Tier-0 profilini alır; oynarken temizlik ve güncellemeler ertelenir.
+> - **Haftalık Mole bakımı:** Eski kurulum dosyaları, 60 gündür dokunulmayan projelerin derleme artıkları ve bozuk tercih dosyaları boştayken otomatik Çöp Sepeti'ne taşınır.
+> - **Çöp Sepeti:** Öğeler sepete *atıldıkları* tarihe göre 7 gün sonra kalıcı silinir (eski tarihli dosyalar artık sepete atıldığı gün silinmez). Tam Disk Erişimi yoksa Mek bunu bildirir ve taşımaları Finder üzerinden yapar.
+> - **Düzeltmeler:** Yarıda kalan temizlik artık "yapıldı" sayılmıyor; açılıştaki `sudo` "passwd database" yarışı; korumalı süreçte çöken anlık görüntü; arka planda kurulamayan macOS güncellemelerinin her gün yeniden indirilmesi (artık sürüm başına tek bildirim); ClamAV zaman aşımı/parti kaybı; ses seviyesi okumasındaki `NameError`; kalıcı tekrar-uyarı belleği.
+
 <h1 align="center">Mek</h1>
 
 <p align="center">
@@ -10,7 +19,7 @@
   <br><br>
   <img src="https://img.shields.io/badge/macOS-26%2B-black" alt="macOS 26+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-M1%E2%80%93M5-blue" alt="Apple Silicon">
-  <img src="https://img.shields.io/badge/version-0.3.0-green" alt="v0.3.0">
+  <img src="https://img.shields.io/badge/version-0.4.0-green" alt="v0.4.0">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT">
 </p>
 
@@ -95,7 +104,6 @@ Ses [EMA Lightning](https://huggingface.co/canberkkkkkk/ema-lightning) ile ayrı
 - **Akıllı Birleşik Bellek Dağıtımı (`memory_budget.py` + `llm_ram.py`):** Premiere Pro, After Effects, Media Encoder, Photoshop, DaVinci Resolve, Topaz Video ve yerel LLM'ler (Ollama/llama.cpp/MLX) aynı anda çalışırken 64 GB birleşik belleği dinamik kalibre eder; takas (swap) krizini ve SSD aşınmasını önler. Baskı yükseldiğinde boşta bekleyen Ollama modellerini temiz biçimde (`keep_alive: 0`) bellekten indirir.
 - **Sıfır Gidip-Gelme (<15 ms) Odak Geçişi ve Tier-0 Öncelik (`services.py`):** Menü çubuğu uygulaması macOS `NSWorkspace` geçişlerini anında servise iletir. Aktif profesyonel uygulamalar ve eklenti IPC servisleri **8 Performans çekirdeği (P-core)** + Tier-0 G/Ç önceliğinde tutulur; kaçak `CEPHtmlEngine` (>%15 CPU), `MxContentService`, `com.redgiant.uni.dashboard`, bulut senkronizasyonu ve Spotlight/medya indeksleyicileri E-çekirdeklere sabitlenir.
 - **Sürümden Bağımsız Uygulama Motoru İyileştiricisi (`app_tuner.py`):** Adobe (Premiere Pro, After Effects, Media Encoder, Audition, Photoshop), DaVinci Resolve ve Topaz Video kapalıyken Apple Silicon Birleşik Bellek için çift havuzlamayı önleyen Metal, dengeli decode kuyruğu, CoreAudio 1024 blok boyutu, Multi-Frame Rendering ve telemetri kapatma ayarlarını atomik olarak uygular.
-- **400 GB/s APFS Ultra-Scratch RAM-Disk & SSD Aşınma Kalkanı (`ultra_scratch.py`):** İnce-tahsisli RAM-Disk (`/Volumes/MekUltraScratch`) gecikme-kritik önbellekleri 400 GB/s bellekte tutarak NVMe SSD üzerindeki günlük TBW yazma yükünü azaltır. Aktif çalışma/render sırasında `rsync` G/Ç çakışması yapmaz; kalıcı SSD aynası veri kaybı olmadan senkronize edilir.
 - **Termal & Donanım Ömrü Koruması (`thermal_fan.py` + `disk_health.py`):** AppleSMC IOKit üzerinden CPU, GPU, **NVMe NAND SSD** ve **PSU/Kasa** sıcaklıklarını `<0.2 ms` gecikmeyle okur. Boşta 1100 RPM sessiz güvenli tabanda çalışır (0 RPM'in 370W PSU ve SSD'ye zarar vermesini önler); CPU/GPU ≥ 52°C veya SSD ≥ 55°C olduğunda anında Apple otomatik eğrisine, yüksek yük/SSD ısınmasında ön-soğutmaya geçer.
 - **Cihaz İçi Apple Foundation Models (`foundation_llm.py` + `ai/jarvis-ai.swift`):** macOS'un yerleşik Apple Foundation Models (`SystemLanguageModel.default`) motorunu sıfır ek RAM yüküyle entegre eder. `DynamicGenerationSchema` ile yapılandırılmış araç çağırma, `mek analiz` ile canlı performans & ömür teşhisi ve yalnızca gerçek sistem stresinde devreye giren otonom koruma danışmanı sunar.
 - **Doğal Türkçe Fonetik ("Epıl") ve Siri Kilitlenme Kalkanı:** EMA Lightning TTS motoru "Apple" tamlamalarını akıcı biçimde "Epıl" olarak okur; macOS Siri / Apple Intelligence süreçleri kaçak süreç kısıtlamasından muaf tutulur.
@@ -104,23 +112,11 @@ Ses [EMA Lightning](https://huggingface.co/canberkkkkkk/ema-lightning) ile ayrı
 - **Gereksiz Okumaları Engelleme:** Arka planda çöken sistem veya yardımcı süreçlerinin (örn. `MxContentService`, `ExcUserFault` vb.) rapor adları kullanıcıya sesli okunarak vakit kaybı yaratılmaz.
 - **Otonom Onarım ve Yetim Temizliği:** Çökme raporları sessizce `crash_reports.json` içine işlenir. Ana Adobe/kurgu uygulamaları kapandığında veya çöktüğünde bellekte asılı kalan yetim `CEPHtmlEngine`, `dynamiclinkmanager`, `AdobeQTServer`, `AI MACHINE Server` ve `Adobe Crash Processor` süreçleri ile geçici `.lock` dosyaları otomatik temizlenir. Kullanıcı dilediğinde `mek çökmeler` yazarak özeti metin olarak görebilir.
 
-## Soru-Cevap Mekanizması ve Gerçek Siri Beta / Apple Intelligence Entegrasyonu
-- **Net Seçenekler:** Mek bir konuda karar gerektiğinde açık seçeneklerle sorar (örn. `kapat` / `dokunma`). Seçenekler seslendirilir ve anlaşılır yanıt beklenir.
-- **Kestirmesiz (Shortcuts'sız) Doğrudan Sistem Entegrasyonu:**
-  - `/Applications/Mek.app` sisteme **App Intents** ile bağlıdır. Kestirmeler (Shortcuts)
-    uygulamasında hiçbir şey kurmanız, açmanız ya da oluşturmanız gerekmez; komutlar
-    doğrudan Siri'nin kendi komut dizinine kaydolur. Ayrıca AppleScript Scripting Suite
-    (`Mek.sdef`) ve `mek://` protokolü de kullanılabilir.
-  - **Sesle:** *"Hey Siri, Mek"* (Mek ne istediğinizi sorar), *"Hey Siri, Mek durum"*,
-    *"Hey Siri, Mek performans modu"*, *"Hey Siri, Mek donanım sağlığı"*,
-    *"Hey Siri, Mek sistem analizi"*, *"Hey Siri, Mek brifing"*,
-    *"Hey Siri, Mek temizlik yap"*, *"Hey Siri, Mek karantinada ne var"*,
-    *"Hey Siri, Mek'e sor [sorunuz]"*.
-  - **Yazarak:** Sistem Ayarları → Erişilebilirlik → Siri → **"Siri'ye Yazın"** açıkken
-    Siri'yi çağırıp aynı cümleleri yazabilirsiniz.
-  - Terminalden: `mek cevap kapat`, `mek evet`, `mek hayır`
-  - Menü çubuğundan: Soru olduğunda menü `Mek ❓` simgesini alır ve tek tıkla yanıtlanabilir butonlar sunar.
-  - **Sıfır Mikrofon Çakışması:** Yeni Siri Beta (`Siri AI.app` / `CampoRemoteService`) ve Apple Intelligence mikrofonu kullandığında Mek asla kendini sessize almaz, süreçler birbirini engellemeden pürüzsüz çalışır.
+## Arayüzsüz Çalışma
+
+Mek'in menü çubuğu, penceresi veya Siri uygulaması yoktur; tamamen arka planda çalışır ve
+yalnızca macOS bildirimi gönderir. Kararlarını kendisi verir; yalnızca açık bir uygulamayı kapatmak
+gibi veri kaybettirebilecek durumlarda sorar (`mek cevap <seçenek>`).
 
 ## Performans
 - **Kurgu sırasında:** Premiere, After Effects, Resolve, Topaz veya Media Encoder açıldığında devreye girer.
@@ -195,7 +191,6 @@ sudo bash ~/.jarvis/jarvisd/install_privileged.sh   # güç profilleri + sistem 
 - `mek analiz [uygula]`: cihaz içi Apple Foundation Models ile performans & donanım ömrü analizi
 - `mek performans`: sistem ve tüm uygulamalar için anlık Tier-0 P-Core / RAM-Disk / fan optimizasyonu
 - `mek bellek` / `mek llm [durum|boşalt]`: dinamik bellek bütçesi ve yerel Ollama bellek yönetimi
-- `mek ramdisk`: 400 GB/s Ultra-Scratch APFS RAM-Disk durumu
 - `mek fan [durum|sessiz|otomatik|performans]`: termal & fan kontrolü
 - `mek piyasa thy`: belirli bir hissenin fiyatı
 - `mek izleme`: izleme listesini ve kritik değişim eşiklerini gösterir
@@ -225,45 +220,7 @@ sudo bash ~/.jarvis/jarvisd/install_privileged.sh   # güç profilleri + sistem 
 
 Uygulama kaldırma; cache, tercihler, destek dosyaları, sandbox container'ları ve uygulamaya ait kullanıcı başlangıç ajanları gibi bundle ID ile doğrudan eşleşen öğeleri kapsar. Paylaşılan Group Container'lar, kullanıcı belgeleri ve yönetici yetkisi gerektiren sistem öğeleri bilerek kapsam dışındadır.
 
-**Siri ile doğrudan kullanım:** Siri'ye *"Hey Siri, Mek"* demeniz yeterlidir; Mek ne
-istediğinizi sorar. Hazır cümleler: *"Mek durum"*, *"Mek performans modu"*,
-*"Mek donanım sağlığı"*, *"Mek sistem analizi"*, *"Mek brifing"*, *"Mek temizlik yap"*,
-*"Mek karantinada ne var"*, *"Mek'e sor [sorunuz]"*. Hiçbir Kestirme (Shortcut) kurulumu gerekmez.
-
-### Siri entegrasyonu nasıl çalışıyor (teknik)
-
-macOS'ta bir uygulamanın komutlarının Siri tarafından görülmesi için paketin içinde
-`Contents/Resources/Metadata.appintents/` klasörü bulunmalıdır. Bu klasörü normalde
-Xcode'un `appintentsmetadataprocessor` aracı üretir ve bu araç yalnızca tam Xcode
-kurulumuyla gelir.
-
-Mek bunu Xcode olmadan çözer:
-
-1. `swiftc`, `-emit-const-values` ile `ui/MekMenuBar.swift` içindeki App Intents
-   tiplerinin tüm derleme zamanı bilgisini (mangled tip adları, parametreler, Siri
-   cümleleri) bir `.swiftconstvalues` dosyasına yazar.
-2. [`bin/appintents_metadata.py`](bin/appintents_metadata.py) bu dosyayı macOS'un
-   beklediği `extract.actionsdata` (biçim sürümü 3.0) + `version.json` ikilisine
-   çevirir — yani Xcode aracının yerini alır.
-3. [`bin/build_mek_app.sh`](bin/build_mek_app.sh) paketi kurar, imzalar, karantina
-   damgasını siler ve `lsregister` ile kaydeder.
-
-Sonuç `linkd` (macOS'un App Intents dizinleyicisi) günlüğünden doğrulanabilir:
-
-```bash
-log show --last 5m --predicate 'process == "linkd"' | grep com.alptug.mek
-```
-
-`Inserting canonical bundle` satırı, komutların Siri dizinine girdiğini gösterir.
-Yalnızca `/Applications/Mek.app`'i yeniden derlemek için: `make app`.
-
-> **Not:** macOS, App Intents meta verisini yalnızca "güvenilir" paketlerden okur.
-> Yerel derlemede bu, karantina damgasının olmaması ve uygulamanın en az bir kez
-> çalışmış olması demektir; `install.sh` ikisini de halleder.
-
-Mek mikrofondan sürekli dinlemez. Ona verilecek komutlar, ayarlar ve izleme tercihleri terminalde `mek ...` komutlarıyla, Siri üzerinden veya menü çubuğundan iletilir. Sistem eylemleri bu komutlar ve güvenli, tanımlı bakım kurallarıyla sınırlıdır; keyfî terminal komutları üretip çalıştırmaz.
-
-Mek, kurulumdan sonra macOS menü çubuğunda görünür. Menüden brifing, sistem/güç durumu ve izleme listesi açılabilir; **Mek'e komut ver…** alanından desteklenen bir komut veya izleme tercihi gönderilebilir. Bu pencere arka plan servisine yerel Unix soketi üzerinden bağlanır; komutlar bu cihazda kalır.
+Mek mikrofondan sürekli dinlemez. Komutlar terminalde `mek ...` ile verilir; sistem eylemleri güvenli, tanımlı bakım kurallarıyla sınırlıdır.
 
 ## Yapı
 ```
@@ -273,12 +230,12 @@ jarvisd/context.py    ön plandaki uygulama, boşta kalma süresi, GPU, render t
 jarvisd/apple.py      Takvim/Anımsatıcılar (EventKit), piyasalar, Türkçe tarih ayrıştırma
 jarvisd/security.py   madenci, kalıcılık, ClamAV, güvenlik ayarları, karantina
 jarvisd/cleaner.py    katmanlı depolama temizliği
+jarvisd/app_watch.py  uygulama kurulum/silme izleyicisi: sınıflandırma, lipo, kalıntı temizliği
 jarvisd/activity_monitor.py süreç özeti, Activity Monitor ve crash raporları
 jarvisd/power_guard.py UPS/güç olayları ve isteğe bağlı güvenli kapatma
 jarvisd/events.py     runtime modülleri için olay kanalı
 jarvisd/network_optimizer.py  adaptif ağ sağlığı, trafik ve isteğe bağlı kapasite ölçümü
 jarvisd/updater.py    Apple, Homebrew/MAS güncellemeleri ve USB/Thunderbolt envanteri
-ui/MekMenuBar.swift   macOS menü çubuğu ve komut penceresi
 ai/jarvis-ai.swift    Apple Intelligence (FoundationModels) köprüsü
 jarvis.py             ses (EMA Lightning + Mac Studio hoparlör EQ), hava durumu
 ```

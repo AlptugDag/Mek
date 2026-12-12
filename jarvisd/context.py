@@ -14,6 +14,12 @@ from config import CREATIVE_BUNDLE_PATTERN, PRO_APP_PATTERN, RENDER_PROCS
 _PRO_RE = re.compile(PRO_APP_PATTERN)
 _CREATIVE_BUNDLE_RE = re.compile(CREATIVE_BUNDLE_PATTERN)
 _RENDER_RE = {k: re.compile(v) for k, v in RENDER_PROCS.items()}
+# Oyunlar ve Windows uyumluluk katmanları (CrossOver/Wine/GPTK/Whisky, Steam oyunları):
+# kurgu uygulamalarıyla aynı performans profiline (P-çekirdek, Tier-0, bakım ertelemesi) alınır.
+_GAME_RE = re.compile(
+    r"CrossOver\.app/Contents/SharedSupport/|/wine64-preloader|/wine-preloader|/wineserver\b|/wine64?\b|"
+    r"\.exe\b|/steamapps/common/|Whisky\.app/|/Game Porting Toolkit|/Heroic\.app/.*(legendary|gogdl)|"
+    r"/Applications/Games/", re.I)
 
 _libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
 try:
@@ -267,11 +273,20 @@ def _discover_creative_app_prefixes():
                 pl = plistlib.load(f)
             cat = str(pl.get("LSApplicationCategoryType") or "")
             exe = str(pl.get("CFBundleExecutable") or "")
-            if cat in ("public.app-category.video", "public.app-category.photography", "public.app-category.graphics-design") and exe:
+            if (cat in ("public.app-category.video", "public.app-category.photography",
+                        "public.app-category.graphics-design", "public.app-category.music",
+                        "public.app-category.games") or cat.endswith("-games")) and exe:
                 app_macos_exe = os.path.join(os.path.dirname(plist_path), "MacOS", exe)
                 prefixes.append(app_macos_exe)
         except Exception:
             continue
+    # Uygulama izleyicisinin sınıflandırdığı kurgu/oyun/yapay zekâ uygulamaları (~/Applications dahil)
+    try:
+        import json
+        with open(os.path.join(os.path.expanduser("~/.jarvis/state"), "app_profiles.json"), encoding="utf-8") as fh:
+            prefixes.extend(p for p in json.load(fh) if p not in prefixes)
+    except Exception:
+        pass
     return tuple(prefixes)
 
 
@@ -301,13 +316,13 @@ def _proc_scan():
                 if exe is None:
                     try:
                         exe = p.exe()
-                    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                    except Exception:  # NoSuchProcess/AccessDenied/SystemError (sysctl EPERM)
                         exe = ""
                 cmdline = info.get("cmdline")
                 if cmdline is None:
                     try:
                         cmdline = p.cmdline()
-                    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                    except Exception:  # NoSuchProcess/AccessDenied/SystemError (sysctl EPERM)
                         cmdline = []
                 if exe and cmdline and len(cmdline) > 1:
                     cmd = f"{exe} {' '.join(cmdline[1:8])}".strip()
@@ -339,7 +354,8 @@ def _proc_scan():
                         if wr_mbps >= 0.05 or rd_mbps >= 0.1:
                             io_rows.append((round(wr_mbps, 2), round(rd_mbps, 2), pid, name, cmd))
             procs.append((pid, name, cmd, cpu, rss))
-            is_pro = bool(cmd and (_PRO_RE.search(cmd) or (dyn_prefixes and cmd.startswith(dyn_prefixes))))
+            is_pro = bool(cmd and (_PRO_RE.search(cmd) or _GAME_RE.search(cmd)
+                                   or (dyn_prefixes and cmd.startswith(dyn_prefixes))))
             if is_pro:
                 pro.append(pid)
                 pro_procs.append((pid, cmd, cpu, rss))

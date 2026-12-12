@@ -153,7 +153,7 @@ def get_mac_studio_hw_status(ca_id):
         )
         running = ctypes.c_uint32(0)
         rsize = ctypes.c_uint32(ctypes.sizeof(running))
-        coreaudio.AudioObjectGetPropertyData(ca_id, ctypes.byref(run_addr), 0, None, ctypes.byref(rsize), ctypes.byref(run))
+        coreaudio.AudioObjectGetPropertyData(ca_id, ctypes.byref(run_addr), 0, None, ctypes.byref(rsize), ctypes.byref(running))
 
         return float(vol.value), bool(mute.value), bool(running.value)
     except Exception:

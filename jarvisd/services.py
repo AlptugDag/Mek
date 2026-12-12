@@ -229,7 +229,17 @@ def priv(*args):
     """Ayrıcalıklı yardımcıyı parolasız çalıştırır (kuruluysa)."""
     if not os.path.exists(PRIV_HELPER):
         return False
-    r = subprocess.run(["sudo", "-n", PRIV_HELPER, *args], capture_output=True, text=True)
+    r = None
+    for attempt in range(6):
+        try:
+            r = subprocess.run(["sudo", "-n", PRIV_HELPER, *args], capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            log.warning("mek-priv %s zaman aşımı", args)
+            return False
+        # Açılışta opendirectoryd hazır olmadan sudo "passwd database" hatası verir: bekleyip yeniden dene.
+        if r.returncode == 0 or "passwd database" not in (r.stderr or ""):
+            break
+        time.sleep(5 * (attempt + 1))
     if r.returncode != 0:
         err = (r.stderr or "").strip()
         if err:
@@ -278,9 +288,6 @@ class ServiceManager:
         self.prewarmer = PreWarmer()
         self.ultra_scratch = UltraScratchManager()
         self.thermal_fan = ThermalFanController()
-        if _supports_highpowermode():
-            priv("restore-high-power")
-        priv("neural-tune")
         self._ensure_plugin_services()
         _run(["/bin/launchctl", "limit", "maxfiles", "65536", "200000"])
         if os.access(MASTER_SETUP, os.X_OK):
@@ -290,6 +297,10 @@ class ServiceManager:
 
     def _tune_and_prewarm_bg(self):
         try:
+            # Ayrıcalıklı ayarlar arka planda: açılış sırasında sudo yeniden denemeleri döngüyü bekletmesin.
+            if _supports_highpowermode():
+                priv("restore-high-power")
+            priv("neural-tune")
             self.ultra_scratch.ensure_mounted()
             cfg = config.load()
             with self._tune_lock:

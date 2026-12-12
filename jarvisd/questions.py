@@ -82,7 +82,7 @@ class QuestionBox:
             self._persist()
         log.info("Soru: %s [%s]", q.text, q.choices_text())
         if announce and self.notify:
-            hint = " Yanıt: menü çubuğunda Mek ❓, 'Hey Siri, Mek' ya da `mek cevap ...`."
+            hint = " Yanıt: `mek cevap ...`."
             self.notify(q.text + " " + q.choices_text() + "." + hint, title="Mek soruyor",
                         spoken_text=q.speak_text or (q.text + " " + self._spoken_choices(q)))
         return True

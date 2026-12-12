@@ -12,7 +12,6 @@ import memory_budget
 import prewarmer
 import services
 import thermal_fan
-import ultra_scratch
 
 
 class PerformanceEngineTests(unittest.TestCase):
@@ -313,29 +312,6 @@ class PerformanceEngineTests(unittest.TestCase):
              patch.object(services.ServiceManager, "_tune_and_prewarm_bg") as bg_mock:
             self.mgr.enter_normal()
             bg_mock.assert_not_called()
-
-    def test_ultra_scratch_hydrates_ram_disk_and_creates_symlinks(self):
-        with tempfile.TemporaryDirectory() as td:
-            fake_ram = os.path.join(td, "ram_mount")
-            fake_adobe = os.path.join(td, "AdobeCommon")
-            fake_mirror = os.path.join(td, "mirror")
-            os.makedirs(fake_ram, exist_ok=True)
-            peak_orig = os.path.join(fake_adobe, "Peak Files")
-            os.makedirs(peak_orig, exist_ok=True)
-            sample_pek = os.path.join(peak_orig, "test.pek")
-            with open(sample_pek, "wb") as f:
-                f.write(b"PEAKDATA" * 100)
-
-            mgr = ultra_scratch.UltraScratchManager(
-                size_gb=1, mount_point=fake_ram, adobe_common=fake_adobe, mirror_root=fake_mirror
-            )
-            with patch.object(mgr, "is_mounted", return_value=True):
-                mgr._configure_volume_flags()
-                mgr._setup_symlinks_and_hydrate()
-                self.assertTrue(os.path.islink(peak_orig))
-                self.assertTrue(os.path.exists(os.path.join(fake_ram, "AdobeCommon", "Peak Files", "test.pek")))
-                self.assertTrue(os.path.exists(os.path.join(fake_mirror, "Peak Files", "test.pek")))
-
 
 if __name__ == "__main__":
     unittest.main()

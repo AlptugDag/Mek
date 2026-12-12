@@ -287,7 +287,6 @@ class RepoLayoutTests(unittest.TestCase):
         import plistlib
         checks = {
             "com.alptug.jarvis.plist": os.path.join(self.root, "jarvisd", "jarvisd.py"),
-            "com.alptug.mek.ui.plist": None,  # /Applications/Mek.app, kurulumda üretilir
         }
         for name, expected in checks.items():
             path = os.path.join(self.root, "launchd", name)

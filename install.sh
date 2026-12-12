@@ -45,11 +45,12 @@ cp "$SRC/ai/jarvis-ai.swift" "$J/ai/jarvis-ai.swift"
 (swiftc -O "$SRC/ai/jarvis-ai.swift" -o "$J/ai/jarvis-ai.tmp" && mv -f "$J/ai/jarvis-ai".tmp "$J/ai/jarvis-ai") \
   || echo "Apple Intelligence köprüsü derlenemedi (hazır cümlelerle çalışır)."
 
-# --- /Applications/Mek.app (Siri App Intents dahil) -------------------------
-# Siri entegrasyonunun tamamı burada: build_mek_app.sh, App Intents meta
-# verisini üretip paketin içine yazar. Kestirmeler uygulaması kullanılmaz.
-"$SRC/bin/build_mek_app.sh" /Applications/Mek.app
-ln -sf /Applications/Mek.app/Contents/MacOS/Mek "$J/mek-menubar"
+# --- Arayüz yok ----------------------------------------------------------
+# Mek tamamen arka planda çalışır; menü çubuğu / Mek.app kurulmaz, eskisi kaldırılır.
+launchctl bootout "gui/$U/com.alptug.mek.ui" 2>/dev/null || true
+[ -f "$LA/com.alptug.mek.ui.plist" ] && mv "$LA/com.alptug.mek.ui.plist" "$J/legacy/"
+rm -rf /Applications/Mek.app "$J/mek-menubar"
+# Eski Ultra-Scratch RAM-Disk bağları daemon ilk açılışta SSD'ye geri taşınır.
 
 # --- python ortamı ----------------------------------------------------------
 [ -x "$J/venv/bin/python" ] || "$(command -v python3.11 || command -v python3)" -m venv "$J/venv"
@@ -66,38 +67,23 @@ rm -f "$BIN/install_siri_shortcut.sh"
 
 # --- launchd servisleri -----------------------------------------------------
 sed "s|__HOME__|$HOME|g" "$SRC/launchd/com.alptug.jarvis.plist" > "$LA/com.alptug.jarvis.plist"
-sed "s|__HOME__|$HOME|g" "$SRC/launchd/com.alptug.mek.ui.plist" > "$LA/com.alptug.mek.ui.plist"
 
-for label in com.alptug.jarvis com.alptug.mek.ui; do
+for label in com.alptug.jarvis; do
   launchctl bootout "gui/$U/$label" 2>/dev/null || true
 done
 sleep 2
 launchctl bootstrap "gui/$U" "$LA/com.alptug.jarvis.plist"
-launchctl bootstrap "gui/$U" "$LA/com.alptug.mek.ui.plist"
 
-# --- Siri'nin Mek'i görmesi --------------------------------------------------
-# macOS'un App Intents dizinleyicisi (linkd) yalnızca "güvenilir" paketleri
-# okur; yerel derlemede bu, karantina damgasının olmaması ve uygulamanın en az
-# bir kez çalışmış olması demektir. Menü çubuğu ajanı yukarıda başlatıldı;
-# şimdi yeniden kaydederek dizinleyiciyi tetikliyoruz.
-sleep 3
-"$LSREG" -f /Applications/Mek.app
 
 cat <<'EOF'
 
 Mek kuruldu.
 
-Siri (Kestirmeler uygulaması olmadan, doğrudan):
-  "Hey Siri, Mek"                      -> Mek ne istediğinizi sorar
-  "Hey Siri, Mek durum"
-  "Hey Siri, Mek brifing"
-  "Hey Siri, Mek karantinada ne var"
-  "Hey Siri, Mek performans modu"
-  "Hey Siri, Mek donanım sağlığı"
-  "Hey Siri, Mek depolama"
-  "Hey Siri, Mek beyin durumu"
-  Yazarak kullanmak için: Sistem Ayarları > Erişilebilirlik > Siri >
-  "Siri'ye Yazın" seçeneğini açın.
+Mek arka planda çalışır; arayüzü yoktur, yalnızca bildirim gönderir.
+Komut satırı: mek durum | mek brifing | mek depolama
+
+Çöp Sepeti ve korumalı önbellekleri temizleyebilmesi için Mek'in Python'una
+Sistem Ayarları > Gizlilik ve Güvenlik > Tam Disk Erişimi verin.
 
 Diğer AI ajanlar için MCP kaydı:
   mek mcp kur
