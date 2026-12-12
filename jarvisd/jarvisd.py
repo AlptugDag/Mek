@@ -252,15 +252,14 @@ class Mek:
     def _on_fda_missing(self, event, payload):
         if self._once("fda_missing", 7 * 86400):
             # Yalnız sesli/metin uyarı yetmez: ayar sayfasını açıp eklenecek Python.app'i Finder'da gösterir.
-            py_app = os.path.realpath(sys.executable)
-            m = re.search(r"^(.*?/Python\.app)/", py_app)
+            # İzin, launchd'nin başlattığı ikiliye (venv -> Homebrew bin/python3.11) bağlanır.
+            py_bin = os.path.realpath(os.path.join(config.MEK_HOME, "venv/bin/python"))
             subprocess.run(["/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"],
                            capture_output=True)
-            if m:
-                subprocess.run(["/usr/bin/open", "-R", m.group(1)], capture_output=True)
+            subprocess.run(["/usr/bin/open", "-R", py_bin], capture_output=True)
             self.notify("Çöp Sepeti ve korumalı önbellekleri otomatik temizleyebilmem için Tam Disk Erişimi "
-                        "gerekiyor. Açtığım Tam Disk Erişimi listesine, Finder'da seçili duran Python "
-                        "uygulamasını sürükleyip anahtarını açın.", title="Mek izni", urgent=True)
+                        "gerekiyor. Açtığım Tam Disk Erişimi listesine, Finder'da seçili duran python3.11 "
+                        "dosyasını sürükleyip anahtarını açın.", title="Mek izni", urgent=True)
 
     def _apps_tick(self, idle, busy):
         if self._apps_running:
