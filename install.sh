@@ -67,6 +67,14 @@ rm -f "$BIN/install_siri_shortcut.sh"
 
 # --- launchd servisleri -----------------------------------------------------
 sed "s|__HOME__|$HOME|g" "$SRC/launchd/com.alptug.jarvis.plist" > "$LA/com.alptug.jarvis.plist"
+# macOS izinleri (Tam Disk Erişimi, Takvim) başlatılan ikiliye bağlanır: venv başlatıcısı yerine
+# doğrudan Python.app çalıştırılır, venv __PYVENV_LAUNCHER__ ile korunur. İzin listesine bu Python.app eklenir.
+PYAPP_BIN="$(dirname "$("$J/venv/bin/python" -c 'import sys,os;print(os.path.realpath(sys.executable))')")/../Resources/Python.app/Contents/MacOS/Python"
+if [ -x "$PYAPP_BIN" ]; then
+  PYAPP_BIN="$(cd "$(dirname "$PYAPP_BIN")" && pwd)/Python"
+  /usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 $PYAPP_BIN" \
+    -c "Add :EnvironmentVariables:__PYVENV_LAUNCHER__ string $J/venv/bin/python" "$LA/com.alptug.jarvis.plist"
+fi
 
 for label in com.alptug.jarvis; do
   launchctl bootout "gui/$U/$label" 2>/dev/null || true
